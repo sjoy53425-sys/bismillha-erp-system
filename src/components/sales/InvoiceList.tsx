@@ -1,13 +1,94 @@
-import React, { useState } from 'react';
-import { Plus, User, Settings, Printer, Trash2, Download, CheckSquare, X, Receipt } from 'lucide-react';
+import React, { useState, useMemo, useCallback } from 'react';
+import { Plus, User, Settings, Printer, Trash2, Download, CheckSquare, X, Receipt, DollarSign, FileText } from 'lucide-react';
 import { ERPStore } from '../../db/dataStore';
 import { useLanguage } from '../../context/LanguageContext';
 import { printTableReport, printInvoice } from '../../utils/printUtility';
 
 interface InvoiceListProps {
-  onOpenCreateInvoice: () => void;
+  onOpenCreateInvoice: (mode?: 'cash' | 'due' | 'collection') => void;
   onSelectInvoice: (invoiceId: string) => void;
 }
+
+interface InvoiceRowProps {
+  invoice: any;
+  isSelected: boolean;
+  currencySymbol: string;
+  onSelect: (id: string) => void;
+  onView: (id: string) => void;
+  onDelete: (id: string) => void;
+}
+
+const InvoiceRow = React.memo<InvoiceRowProps>(({
+  invoice: inv,
+  isSelected,
+  currencySymbol,
+  onSelect,
+  onView,
+  onDelete
+}) => {
+  return (
+    <tr className="hover:bg-slate-50/80 transition-colors">
+      <td className="py-3.5 px-4">
+        <input
+          type="checkbox"
+          checked={isSelected}
+          onChange={() => onSelect(inv.id)}
+          className="w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+        />
+      </td>
+      <td className="py-3.5 px-4 font-bold text-blue-600">
+        {inv.invoiceNumber}
+      </td>
+      <td className="py-3.5 px-4">
+        <span className="font-bold text-slate-900 block">{inv.customerName}</span>
+        {inv.customerPhone && (
+          <span className="text-[11px] text-slate-500">{inv.customerPhone}</span>
+        )}
+      </td>
+      <td className="py-3.5 px-4 text-slate-600 font-medium">
+        {inv.date}
+      </td>
+      <td className="py-3.5 px-4 font-bold text-slate-900">
+        {currencySymbol}{inv.grandTotal.toLocaleString()}
+      </td>
+      <td className="py-3.5 px-4 font-bold text-red-600">
+        {currencySymbol}{inv.dueAmount.toLocaleString()}
+      </td>
+      <td className="py-3.5 px-4">
+        <span
+          className={`inline-block px-3 py-1 rounded-full font-bold text-[11px] ${
+            inv.paymentStatus === 'Paid'
+              ? 'bg-emerald-100 text-emerald-800'
+              : inv.paymentStatus === 'Partial'
+              ? 'bg-amber-100 text-amber-800'
+              : 'bg-red-100 text-red-800'
+          }`}
+        >
+          {inv.paymentStatus}
+        </span>
+      </td>
+      <td className="py-3.5 px-4 text-right">
+        <div className="flex items-center justify-end gap-2">
+          <button
+            onClick={() => onView(inv.id)}
+            className="p-1.5 bg-blue-50 hover:bg-blue-100 text-blue-600 rounded-lg transition-colors cursor-pointer"
+            title="View / Print Invoice"
+          >
+            <Printer className="w-4 h-4" />
+          </button>
+          <button
+            onClick={() => onDelete(inv.id)}
+            className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors cursor-pointer"
+            title="Delete Invoice"
+          >
+            <Trash2 className="w-4 h-4" />
+          </button>
+        </div>
+      </td>
+    </tr>
+  );
+});
+InvoiceRow.displayName = 'InvoiceRow';
 
 export const InvoiceList: React.FC<InvoiceListProps> = ({
   onOpenCreateInvoice,
@@ -26,64 +107,79 @@ export const InvoiceList: React.FC<InvoiceListProps> = ({
   const [selectedInvoices, setSelectedInvoices] = useState<string[]>([]);
   const [refreshKey, setRefreshKey] = useState(0);
 
-  // Filter logic
-  const filteredInvoices = invoices.filter(inv => {
-    // Status match
-    let matchesStatus = true;
-    if (statusFilter === 'Paid') {
-      matchesStatus = inv.paymentStatus === 'Paid';
-    } else if (statusFilter === 'Partial') {
-      matchesStatus = inv.paymentStatus === 'Partial';
-    } else if (statusFilter === 'Unpaid') {
-      matchesStatus = inv.paymentStatus === 'Unpaid';
-    } else if (statusFilter === 'Overdue') {
-      matchesStatus = inv.dueAmount > 0;
-    }
+  // Filter logic with useMemo
+  const filteredInvoices = useMemo(() => {
+    return invoices.filter(inv => {
+      // Status match
+      let matchesStatus = true;
+      if (statusFilter === 'Paid') {
+        matchesStatus = inv.paymentStatus === 'Paid';
+      } else if (statusFilter === 'Partial') {
+        matchesStatus = inv.paymentStatus === 'Partial';
+      } else if (statusFilter === 'Unpaid') {
+        matchesStatus = inv.paymentStatus === 'Unpaid';
+      } else if (statusFilter === 'Overdue') {
+        matchesStatus = inv.dueAmount > 0;
+      }
 
-    // Customer match
-    let matchesCustomer = true;
-    if (selectedCustomer) {
-      matchesCustomer = inv.customerId === selectedCustomer || inv.customerName.toLowerCase().includes(selectedCustomer.toLowerCase());
-    }
+      // Customer match
+      let matchesCustomer = true;
+      if (selectedCustomer) {
+        matchesCustomer = inv.customerId === selectedCustomer || inv.customerName.toLowerCase().includes(selectedCustomer.toLowerCase());
+      }
 
-    // Invoice ID match
-    let matchesInvoiceId = true;
-    if (invoiceIdSearch.trim()) {
-      const q = invoiceIdSearch.trim().toLowerCase();
-      matchesInvoiceId =
-        inv.invoiceNumber.toLowerCase().includes(q) ||
-        inv.customerName.toLowerCase().includes(q) ||
-        inv.customerPhone.includes(q);
-    }
+      // Invoice ID match
+      let matchesInvoiceId = true;
+      if (invoiceIdSearch.trim()) {
+        const q = invoiceIdSearch.trim().toLowerCase();
+        matchesInvoiceId =
+          inv.invoiceNumber.toLowerCase().includes(q) ||
+          inv.customerName.toLowerCase().includes(q) ||
+          inv.customerPhone.includes(q);
+      }
 
-    // Date range match
-    let matchesFromDate = true;
-    if (fromDate) {
-      matchesFromDate = new Date(inv.date) >= new Date(fromDate);
-    }
-    let matchesToDate = true;
-    if (toDate) {
-      matchesToDate = new Date(inv.date) <= new Date(toDate);
-    }
+      // Date range match
+      let matchesFromDate = true;
+      if (fromDate) {
+        matchesFromDate = new Date(inv.date) >= new Date(fromDate);
+      }
+      let matchesToDate = true;
+      if (toDate) {
+        matchesToDate = new Date(inv.date) <= new Date(toDate);
+      }
 
-    return matchesStatus && matchesCustomer && matchesInvoiceId && matchesFromDate && matchesToDate;
-  });
+      return matchesStatus && matchesCustomer && matchesInvoiceId && matchesFromDate && matchesToDate;
+    });
+  }, [invoices, statusFilter, selectedCustomer, invoiceIdSearch, fromDate, toDate]);
 
-  const toggleSelectAll = () => {
-    if (selectedInvoices.length === filteredInvoices.length && filteredInvoices.length > 0) {
-      setSelectedInvoices([]);
-    } else {
-      setSelectedInvoices(filteredInvoices.map(i => i.id));
-    }
-  };
+  const toggleSelectAll = useCallback(() => {
+    setSelectedInvoices(prev => {
+      if (prev.length === filteredInvoices.length && filteredInvoices.length > 0) {
+        return [];
+      } else {
+        return filteredInvoices.map(i => i.id);
+      }
+    });
+  }, [filteredInvoices]);
 
-  const toggleSelectInvoice = (id: string) => {
-    if (selectedInvoices.includes(id)) {
-      setSelectedInvoices(selectedInvoices.filter(i => i !== id));
-    } else {
-      setSelectedInvoices([...selectedInvoices, id]);
+  const toggleSelectInvoice = useCallback((id: string) => {
+    setSelectedInvoices(prev => {
+      if (prev.includes(id)) {
+        return prev.filter(i => i !== id);
+      } else {
+        return [...prev, id];
+      }
+    });
+  }, []);
+
+  const handleDeleteInvoice = useCallback((id: string) => {
+    const inv = invoices.find(i => i.id === id);
+    const invNo = inv ? inv.invoiceNumber : id;
+    if (confirm(`Are you sure you want to delete sale invoice ${invNo}? Stock will be restored.`)) {
+      ERPStore.deleteSaleInvoice(id);
+      setRefreshKey(prev => prev + 1);
     }
-  };
+  }, [invoices]);
 
   // Bulk Actions
   const handleBulkDelete = () => {
@@ -248,20 +344,41 @@ export const InvoiceList: React.FC<InvoiceListProps> = ({
           {/* Print Filtered List Button */}
           <button
             onClick={handlePrintFilteredList}
-            className="px-4 py-2.5 bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 font-bold text-xs sm:text-sm rounded-2xl shadow-xs transition-all active:scale-95 flex items-center gap-2 cursor-pointer"
+            className="px-3.5 py-2 bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 font-bold text-xs rounded-xl shadow-xs transition-all active:scale-95 flex items-center gap-1.5 cursor-pointer"
             title="Print currently filtered invoices list"
           >
-            <Printer className="w-4 h-4 text-slate-500" />
+            <Printer className="w-3.5 h-3.5 text-slate-500" />
             <span className="hidden sm:inline">Print List</span>
           </button>
 
-          {/* Create Invoice Button */}
+          {/* Quick Cash Sale Button */}
           <button
-            onClick={onOpenCreateInvoice}
-            className="px-5 py-2.5 bg-gradient-to-r from-blue-500 to-indigo-600 hover:from-blue-600 hover:to-indigo-700 text-white font-bold text-xs sm:text-sm rounded-2xl shadow-md transition-all active:scale-95 flex items-center gap-2 cursor-pointer"
+            onClick={() => onOpenCreateInvoice('cash')}
+            className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl shadow-sm transition-all active:scale-95 flex items-center gap-1.5 cursor-pointer"
+            title="Create Cash Sale Invoice"
           >
-            <Plus className="w-4 h-4 stroke-[3]" />
-            <span>+ Create Invoice</span>
+            <DollarSign className="w-3.5 h-3.5" />
+            <span>{language === 'BN' ? 'নগদ বিক্রয়' : 'Cash Sale'}</span>
+          </button>
+
+          {/* Quick Due / EMI Sale Button */}
+          <button
+            onClick={() => onOpenCreateInvoice('due')}
+            className="px-3.5 py-2 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs rounded-xl shadow-sm transition-all active:scale-95 flex items-center gap-1.5 cursor-pointer"
+            title="Create Due / Installment Sale Invoice"
+          >
+            <FileText className="w-3.5 h-3.5" />
+            <span>{language === 'BN' ? 'বাকিতে/কিস্তি' : 'Due/Installment'}</span>
+          </button>
+
+          {/* Collect Installment Voucher Button */}
+          <button
+            onClick={() => onOpenCreateInvoice('collection')}
+            className="px-3.5 py-2 bg-purple-600 hover:bg-purple-700 text-white font-bold text-xs rounded-xl shadow-sm transition-all active:scale-95 flex items-center gap-1.5 cursor-pointer"
+            title="Collect Installment Payment"
+          >
+            <Receipt className="w-3.5 h-3.5" />
+            <span>{language === 'BN' ? 'কিস্তি আদায়' : 'Collect EMI'}</span>
           </button>
         </div>
       </div>
@@ -416,78 +533,17 @@ export const InvoiceList: React.FC<InvoiceListProps> = ({
                   </td>
                 </tr>
               ) : (
-                filteredInvoices.map(inv => {
-                  const isChecked = selectedInvoices.includes(inv.id);
-                  return (
-                    <tr
-                      key={inv.id}
-                      className="hover:bg-slate-50/80 transition-colors"
-                    >
-                      <td className="py-3.5 px-4">
-                        <input
-                          type="checkbox"
-                          checked={isChecked}
-                          onChange={() => toggleSelectInvoice(inv.id)}
-                          className="w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
-                        />
-                      </td>
-                      <td className="py-3.5 px-4 font-bold text-blue-600">
-                        {inv.invoiceNumber}
-                      </td>
-                      <td className="py-3.5 px-4">
-                        <span className="font-bold text-slate-900 block">{inv.customerName}</span>
-                        {inv.customerPhone && (
-                          <span className="text-[11px] text-slate-500">{inv.customerPhone}</span>
-                        )}
-                      </td>
-                      <td className="py-3.5 px-4 text-slate-600 font-medium">
-                        {inv.date}
-                      </td>
-                      <td className="py-3.5 px-4 font-bold text-slate-900">
-                        {settings.currencySymbol}{inv.grandTotal.toLocaleString()}
-                      </td>
-                      <td className="py-3.5 px-4 font-bold text-red-600">
-                        {settings.currencySymbol}{inv.dueAmount.toLocaleString()}
-                      </td>
-                      <td className="py-3.5 px-4">
-                        <span
-                          className={`inline-block px-3 py-1 rounded-full font-bold text-[11px] ${
-                            inv.paymentStatus === 'Paid'
-                              ? 'bg-emerald-100 text-emerald-800'
-                              : inv.paymentStatus === 'Partial'
-                              ? 'bg-amber-100 text-amber-800'
-                              : 'bg-red-100 text-red-800'
-                          }`}
-                        >
-                          {inv.paymentStatus}
-                        </span>
-                      </td>
-                      <td className="py-3.5 px-4 text-right">
-                        <div className="flex items-center justify-end gap-2">
-                          <button
-                            onClick={() => onSelectInvoice(inv.id)}
-                            className="p-1.5 bg-blue-50 hover:bg-blue-100 text-blue-600 rounded-lg transition-colors cursor-pointer"
-                            title="View / Print Invoice"
-                          >
-                            <Printer className="w-4 h-4" />
-                          </button>
-                          <button
-                            onClick={() => {
-                              if (confirm(`Are you sure you want to delete sale invoice ${inv.invoiceNumber}? Stock will be restored.`)) {
-                                ERPStore.deleteSaleInvoice(inv.id);
-                                setRefreshKey(prev => prev + 1);
-                              }
-                            }}
-                            className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors cursor-pointer"
-                            title="Delete Invoice"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })
+                filteredInvoices.map(inv => (
+                  <InvoiceRow
+                    key={inv.id}
+                    invoice={inv}
+                    isSelected={selectedInvoices.includes(inv.id)}
+                    currencySymbol={settings.currencySymbol}
+                    onSelect={toggleSelectInvoice}
+                    onView={onSelectInvoice}
+                    onDelete={handleDeleteInvoice}
+                  />
+                ))
               )}
             </tbody>
           </table>

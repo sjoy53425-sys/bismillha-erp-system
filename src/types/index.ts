@@ -8,7 +8,7 @@ export type PaymentMethod = 'Cash' | 'Bank Transfer' | 'bKash' | 'Nagad' | 'Card
 
 export type LeadStatus = 'New' | 'Contacted' | 'Qualified' | 'Proposal' | 'Won' | 'Lost';
 
-export type UserRole =
+export type StandardUserRole =
   | 'Super Admin'
   | 'Admin'
   | 'Manager'
@@ -17,6 +17,23 @@ export type UserRole =
   | 'Inventory Manager'
   | 'Auditor / Viewer'
   | 'Custom';
+
+export type UserRole = StandardUserRole | (string & {});
+
+export type RoleStatus = 'Active' | 'Inactive';
+
+export interface RoleDefinition {
+  id: string;
+  name: string;
+  description: string;
+  isSystemRole: boolean; // Predefined system roles like Super Admin cannot be deleted
+  status: RoleStatus;
+  permissions: ModulePermissions;
+  color: string; // Color key for badge/accents (e.g. 'purple', 'blue', 'emerald', 'amber', 'rose', 'indigo', 'cyan', 'slate')
+  badgeBg?: string;
+  createdAt: string;
+  updatedAt?: string;
+}
 
 export type UserStatus = 'Active' | 'Pending Approval' | 'Suspended' | 'Inactive';
 
@@ -195,6 +212,8 @@ export interface Supplier {
 export interface Product {
   id: string;
   sku: string;
+  barcode?: string;
+  code?: string;
   name: string;
   categoryId: string;
   categoryName: string;
@@ -609,6 +628,303 @@ export interface CompanySettings {
   cloudSyncConfig?: CloudSyncConfig;
   systemBackupCredentials?: SystemBackupCredentials;
   sessionSecurityConfig?: SessionSecurityConfig;
+  smsGatewayConfig?: SmsGatewayConfig;
+}
+
+export type PaperSize = 'A4' | 'A5' | 'Letter' | '80mm' | '58mm';
+
+// ==================== INSTALLMENT & EMI MANAGEMENT (HIRE PURCHASE) ====================
+
+export type InstallmentFrequency = 'Monthly' | 'Weekly' | 'Bi-Weekly';
+export type InstallmentStatus = 'Active' | 'Completed' | 'Defaulted' | 'Cancelled';
+
+export interface InstallmentSchedule {
+  installmentNo: number;
+  dueDate: string;
+  amount: number;
+  principalAmount: number;
+  interestAmount: number;
+  paidAmount: number;
+  paidDate?: string;
+  status: 'Pending' | 'Paid' | 'Partial' | 'Overdue';
+  penalty: number;
+  notes?: string;
+  paymentMethod?: PaymentMethod;
+  transactionRef?: string;
+  receivedBy?: string;
+}
+
+export interface InstallmentSale {
+  id: string;
+  agreementNo: string; // e.g. EMI-2026-001
+  invoiceId?: string;
+  customerId: string;
+  customerName: string;
+  customerPhone: string;
+  customerAddress: string;
+  guarantorName?: string;
+  guarantorPhone?: string;
+  guarantorNid?: string;
+  guarantorAddress?: string;
+  productDetails: string;
+  productId?: string;
+  totalProductPrice: number;
+  downPayment: number;
+  principalBalance: number;
+  interestRatePercent: number;
+  totalInterest: number;
+  totalPayable: number;
+  installmentCount: number;
+  frequency: InstallmentFrequency;
+  startDate: string;
+  maturityDate: string;
+  status: InstallmentStatus;
+  schedules: InstallmentSchedule[];
+  totalPaid: number;
+  remainingDue: number;
+  notes?: string;
+  createdAt: string;
+}
+
+// ==================== WARRANTY & AFTER-SALES SERVICE / REPAIR MANAGEMENT ====================
+
+export type ServiceStage =
+  | 'Received'
+  | 'Diagnosis'
+  | 'Sent to Technician'
+  | 'Awaiting Parts'
+  | 'Repaired'
+  | 'Ready for Delivery'
+  | 'Delivered'
+  | 'Cancelled';
+
+export type ServicePriority = 'Low' | 'Normal' | 'High' | 'Urgent';
+export type WarrantyStatus = 'Valid' | 'Expired' | 'Void' | 'No Warranty';
+
+export interface ServiceJobTicket {
+  id: string;
+  ticketNumber: string; // e.g. SRV-2026-0101
+  customerId: string;
+  customerName: string;
+  customerPhone: string;
+  customerAddress?: string;
+  itemType: 'Electronics' | 'Furniture' | 'Other';
+  brand: string;
+  modelName: string;
+  serialOrImei: string;
+  purchaseInvoiceNo?: string;
+  purchaseDate?: string;
+  warrantyStatus: WarrantyStatus;
+  warrantyExpireDate?: string;
+  reportedIssue: string;
+  accessoriesReceived?: string;
+  technicianNotes?: string;
+  assignedTechnician?: string;
+  receivedDate: string;
+  estimatedDeliveryDate?: string;
+  actualDeliveryDate?: string;
+  stage: ServiceStage;
+  priority: ServicePriority;
+  sparePartsCost: number;
+  laborCharge: number;
+  discount: number;
+  totalCost: number;
+  paidAmount: number;
+  dueAmount: number;
+  paymentStatus: PaymentStatus;
+  createdAt: string;
+}
+
+// ==================== MULTI-WAREHOUSE & GODOWN TRANSFERS ====================
+
+export interface Warehouse {
+  id: string;
+  code: string;
+  name: string;
+  type: 'Showroom' | 'Godown' | 'Service Center';
+  location: string;
+  address: string;
+  contactPerson: string;
+  contactPhone: string;
+  isDefault?: boolean;
+  status: 'Active' | 'Inactive';
+}
+
+export type StockTransferStatus = 'Draft' | 'Pending' | 'In-Transit' | 'Received' | 'Verified' | 'Cancelled';
+
+export interface StockTransferItem {
+  productId: string;
+  productName: string;
+  sku: string;
+  imeiNumbers?: string[];
+  quantity: number;
+  unitPrice: number;
+  notes?: string;
+}
+
+export interface StockTransfer {
+  id: string;
+  transferNo: string; // e.g. TR-2026-0001
+  fromWarehouseId: string;
+  fromWarehouseName: string;
+  toWarehouseId: string;
+  toWarehouseName: string;
+  date: string;
+  expectedArrivalDate?: string;
+  items: StockTransferItem[];
+  totalQuantity: number;
+  status: StockTransferStatus;
+  requestedBy: string;
+  approvedBy?: string;
+  receivedBy?: string;
+  notes?: string;
+  createdAt: string;
+}
+
+// ==================== AUTOMATED SMS & WHATSAPP GATEWAY ====================
+
+export type SmsGatewayProvider =
+  | 'click_to_chat'
+  | 'twilio'
+  | 'ssl_wireless'
+  | 'infobip'
+  | 'custom_webhook'
+  | 'whatsapp_cloud_api';
+
+export interface SmsGatewayConfig {
+  enabled: boolean;
+  provider: SmsGatewayProvider;
+  senderId?: string;
+  apiKey?: string;
+  apiSecret?: string;
+  accountSid?: string;
+  endpointUrl?: string;
+  whatsappPhoneNumberId?: string;
+  whatsappAccessToken?: string;
+  autoSendInvoice: boolean;
+  autoSendPaymentReceipt: boolean;
+  autoSendInstallmentReminder: boolean;
+  autoSendServiceUpdate: boolean;
+  invoiceSmsTemplate?: string;
+  paymentSmsTemplate?: string;
+  installmentSmsTemplate?: string;
+  serviceSmsTemplate?: string;
+}
+
+export interface SmsLog {
+  id: string;
+  recipientPhone: string;
+  recipientName: string;
+  messageType: 'Invoice' | 'Payment Receipt' | 'Installment Reminder' | 'Service Update' | 'Custom';
+  channel: 'SMS' | 'WhatsApp';
+  content: string;
+  status: 'Sent' | 'Failed' | 'Queued' | 'Opened';
+  sentAt: string;
+  errorMessage?: string;
+}
+
+export interface StockAdjustment {
+  id: string;
+  productId: string;
+  productName: string;
+  sku: string;
+  previousStock: number;
+  newStock: number;
+  quantityChange: number;
+  reason: string;
+  adjustedBy: string;
+  date: string;
+  createdAt: string;
+}
+
+// ==================== ERP DATABASE STRUCTURE ====================
+
+export interface ERPDatabase {
+  settings: CompanySettings;
+  customers: Customer[];
+  suppliers: Supplier[];
+  products: Product[];
+  categories: Category[];
+  brands: Brand[];
+  imeiRecords: ImeiRecord[];
+  saleInvoices: SaleInvoice[];
+  salesReturns: SalesReturn[];
+  customerPayments: CustomerPaymentRecord[];
+  purchaseInvoices: PurchaseInvoice[];
+  supplierPayments: SupplierPaymentRecord[];
+  accounts: Account[];
+  transactions: Transaction[];
+  expenses: Expense[];
+  leads: Lead[];
+  followUps: FollowUp[];
+  notifications: AppNotification[];
+  users: User[];
+  roles?: RoleDefinition[];
+  userAccessLogs: UserAccessLog[];
+  accessRequests: AccessRequest[];
+  installmentSales: InstallmentSale[];
+  serviceTickets: ServiceJobTicket[];
+  warehouses: Warehouse[];
+  stockTransfers: StockTransfer[];
+  stockAdjustments?: StockAdjustment[];
+  smsLogs: SmsLog[];
+  currentUserId?: string;
+}
+
+export interface DailyFullWorkSummary {
+  date: string;
+  formattedDate: string;
+  dayName: string;
+  isToday: boolean;
+  totalSales: number;
+  invoiceCount: number;
+  salesPaidCash: number;
+  salesDueAmount: number;
+  totalDiscount: number;
+  totalItemsSold: number;
+  invoices: SaleInvoice[];
+  salesReturns: SalesReturn[];
+  refundAmount: number;
+  invoiceCashCollections: number;
+  customerDueCollections: number;
+  installmentCollectionsTotal: number;
+  totalCollections: number;
+  customerPayments: CustomerPaymentRecord[];
+  installmentCollections: Array<{
+    id: string;
+    agreementNo: string;
+    customerName: string;
+    customerPhone?: string;
+    installmentNo: number;
+    amount: number;
+    paidDate: string;
+    paymentMethod?: string;
+  }>;
+  totalPurchases: number;
+  purchaseCount: number;
+  purchasesPaidCash: number;
+  purchasesDueAmount: number;
+  supplierPaymentsTotal: number;
+  purchases: PurchaseInvoice[];
+  supplierPayments: SupplierPaymentRecord[];
+  totalExpenses: number;
+  expenseCount: number;
+  expenses: Expense[];
+  expensesByCategory: Record<string, number>;
+  totalCashInflows: number;
+  totalCashOutflows: number;
+  netCashFlow: number;
+  dailyCogs: number;
+  grossProfit: number;
+  netProfit: number;
+  grossMarginPct: number;
+  netMarginPct: number;
+  transactions: Transaction[];
+  totalTransactionsCount: number;
+  newCustomers: Customer[];
+  transactedCustomersCount: number;
+  serviceTickets: ServiceJobTicket[];
+  paymentMethods: Record<string, number>;
 }
 
 export type ToastType = 'success' | 'error' | 'warning' | 'info' | 'backup';

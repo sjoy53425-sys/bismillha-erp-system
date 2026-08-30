@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import {
   Plus,
   Search,
@@ -16,23 +16,136 @@ import {
   Check,
   Package,
   Layers,
-  DollarSign
+  DollarSign,
+  Edit3,
+  History,
+  TrendingUp
 } from 'lucide-react';
 import { ERPStore } from '../../db/dataStore';
+import { Product } from '../../types';
 import { printTableReport } from '../../utils/printUtility';
+import { EditProductModal } from './EditProductModal';
+import { StockAdjustModal } from './StockAdjustModal';
+import { StockAdjustmentLogsModal } from './StockAdjustmentLogsModal';
 
 interface ProductListProps {
   onOpenCreateProduct: () => void;
   filterLowStockOnly?: boolean;
 }
 
+interface ProductRowProps {
+  product: Product;
+  isSelected: boolean;
+  currencySymbol: string;
+  onSelect: (id: string) => void;
+  onAdjust: (product: Product) => void;
+  onEdit: (product: Product) => void;
+  onDelete: (id: string) => void;
+}
+
+const ProductRow = React.memo<ProductRowProps>(({
+  product: p,
+  isSelected,
+  currencySymbol,
+  onSelect,
+  onAdjust,
+  onEdit,
+  onDelete
+}) => {
+  const isOutOfStock = p.stockQuantity === 0;
+  const isLowStock = !isOutOfStock && p.stockQuantity <= (p.minStockAlert ?? 5);
+
+  return (
+    <tr className="hover:bg-slate-50/80 transition-colors">
+      <td className="py-3 px-4">
+        <input
+          type="checkbox"
+          checked={isSelected}
+          onChange={() => onSelect(p.id)}
+          className="w-4 h-4 rounded border-slate-300 text-orange-600 focus:ring-orange-500 cursor-pointer"
+        />
+      </td>
+      <td className="py-3 px-4 font-mono font-bold text-slate-500">{p.sku}</td>
+      <td className="py-3 px-4">
+        <span className="font-bold text-slate-900 block">{p.name}</span>
+      </td>
+      <td className="py-3 px-4 text-slate-600">
+        <span className="font-semibold text-slate-800">{p.categoryName}</span>
+        <span className="text-[10px] text-slate-400 block">{p.brandName}</span>
+      </td>
+      <td className="py-3 px-4 text-right font-bold text-slate-700">
+        {currencySymbol}{p.purchasePrice.toLocaleString()}
+      </td>
+      <td className="py-3 px-4 text-right font-extrabold text-blue-900">
+        {currencySymbol}{p.sellingPrice.toLocaleString()}
+      </td>
+      <td className="py-3 px-4 text-center">
+        <span
+          className={`inline-block px-2.5 py-0.5 rounded-full font-extrabold text-[10px] ${
+            isOutOfStock
+              ? 'bg-red-100 text-red-800'
+              : isLowStock
+              ? 'bg-amber-100 text-amber-800'
+              : 'bg-emerald-100 text-emerald-800'
+          }`}
+        >
+          {p.stockQuantity} Units
+        </span>
+      </td>
+      <td className="py-3 px-4 text-center">
+        {p.hasImei ? (
+          <span className="inline-flex items-center gap-1 text-amber-700 font-bold text-[10px] bg-amber-50 px-2 py-0.5 rounded border border-amber-200">
+            <Smartphone className="w-3 h-3" /> Yes
+          </span>
+        ) : (
+          <span className="text-slate-400 text-[10px]">No</span>
+        )}
+      </td>
+      <td className="py-3 px-4 text-right">
+        <div className="flex items-center justify-end gap-1">
+          <button
+            onClick={() => onAdjust(p)}
+            className="p-1.5 text-blue-600 hover:text-blue-800 hover:bg-blue-50 rounded-lg transition-colors cursor-pointer"
+            title="Adjust Stock Quantity (+/-)"
+          >
+            <SlidersHorizontal className="w-3.5 h-3.5" />
+          </button>
+          <button
+            onClick={() => onEdit(p)}
+            className="p-1.5 text-slate-500 hover:text-orange-600 hover:bg-orange-50 rounded-lg transition-colors cursor-pointer"
+            title="Edit Product & Prices"
+          >
+            <Edit3 className="w-3.5 h-3.5" />
+          </button>
+          <button
+            onClick={() => onDelete(p.id)}
+            className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors cursor-pointer"
+            title="Delete Product"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      </td>
+    </tr>
+  );
+});
+ProductRow.displayName = 'ProductRow';
+
 export const ProductList: React.FC<ProductListProps> = ({
   onOpenCreateProduct,
   filterLowStockOnly = false
 }) => {
-  const products = ERPStore.getProducts();
-  const settings = ERPStore.getSettings();
-  const categories = ERPStore.getCategories();
+  const [dataVersion, setDataVersion] = useState(0);
+
+  useEffect(() => {
+    const handleUpdate = () => setDataVersion(v => v + 1);
+    window.addEventListener('erp_database_updated', handleUpdate);
+    return () => window.removeEventListener('erp_database_updated', handleUpdate);
+  }, []);
+
+  const products = useMemo(() => ERPStore.getProducts(), [dataVersion]);
+  const settings = useMemo(() => ERPStore.getSettings(), [dataVersion]);
+  const categories = useMemo(() => ERPStore.getCategories(), [dataVersion]);
 
   const [search, setSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('ALL');
@@ -45,12 +158,21 @@ export const ProductList: React.FC<ProductListProps> = ({
   const [selectedProducts, setSelectedProducts] = useState<string[]>([]);
   const [refreshKey, setRefreshKey] = useState(0);
 
-  const allCategoryNames = Array.from(
-    new Set([
-      ...categories.map(c => c.name),
-      ...products.map(p => p.categoryName).filter(Boolean) as string[]
-    ])
-  );
+  // Modals state
+  const [editingProduct, setEditingProduct] = useState<Product | null>(null);
+  const [isEditModalOpen, setIsEditModalOpen] = useState(false);
+  const [adjustingProduct, setAdjustingProduct] = useState<Product | null>(null);
+  const [isAdjustModalOpen, setIsAdjustModalOpen] = useState(false);
+  const [isLogsModalOpen, setIsLogsModalOpen] = useState(false);
+
+  const allCategoryNames = useMemo(() => {
+    return Array.from(
+      new Set([
+        ...categories.map(c => c.name),
+        ...products.map(p => p.categoryName).filter(Boolean) as string[]
+      ])
+    );
+  }, [categories, products]);
 
   const activeFiltersCount =
     (categoryFilter !== 'ALL' ? 1 : 0) +
@@ -68,59 +190,85 @@ export const ProductList: React.FC<ProductListProps> = ({
     setSearch('');
   };
 
-  const filtered = products.filter(p => {
-    const matchesSearch =
-      p.name.toLowerCase().includes(search.toLowerCase()) ||
-      p.sku.toLowerCase().includes(search.toLowerCase()) ||
-      (p.brandName && p.brandName.toLowerCase().includes(search.toLowerCase()));
+  const filtered = useMemo(() => {
+    return products.filter(p => {
+      const matchesSearch =
+        p.name.toLowerCase().includes(search.toLowerCase()) ||
+        p.sku.toLowerCase().includes(search.toLowerCase()) ||
+        (p.brandName && p.brandName.toLowerCase().includes(search.toLowerCase()));
 
-    const matchesCategory = categoryFilter === 'ALL' || p.categoryName === categoryFilter;
+      const matchesCategory = categoryFilter === 'ALL' || p.categoryName === categoryFilter;
 
-    const matchesLowStockParam = !filterLowStockOnly || p.stockQuantity <= p.minStockAlert;
+      const threshold = p.minStockAlert ?? 5;
+      const matchesLowStockParam = !filterLowStockOnly || p.stockQuantity <= threshold;
 
-    let matchesStock = true;
-    if (stockFilter === 'IN_STOCK') {
-      matchesStock = p.stockQuantity > p.minStockAlert;
-    } else if (stockFilter === 'LOW_STOCK') {
-      matchesStock = p.stockQuantity > 0 && p.stockQuantity <= p.minStockAlert;
-    } else if (stockFilter === 'OUT_OF_STOCK') {
-      matchesStock = p.stockQuantity === 0;
+      let matchesStock = true;
+      if (stockFilter === 'IN_STOCK') {
+        matchesStock = p.stockQuantity > threshold;
+      } else if (stockFilter === 'LOW_STOCK') {
+        matchesStock = p.stockQuantity > 0 && p.stockQuantity <= threshold;
+      } else if (stockFilter === 'OUT_OF_STOCK') {
+        matchesStock = p.stockQuantity === 0;
+      }
+
+      const price = p.sellingPrice;
+      const matchesMinPrice = minPrice === '' || price >= Number(minPrice);
+      const matchesMaxPrice = maxPrice === '' || price <= Number(maxPrice);
+
+      let matchesImei = true;
+      if (imeiFilter === 'IMEI_ONLY') matchesImei = p.hasImei === true;
+      if (imeiFilter === 'NO_IMEI') matchesImei = !p.hasImei;
+
+      return (
+        matchesSearch &&
+        matchesCategory &&
+        matchesLowStockParam &&
+        matchesStock &&
+        matchesMinPrice &&
+        matchesMaxPrice &&
+        matchesImei
+      );
+    });
+  }, [products, search, categoryFilter, filterLowStockOnly, stockFilter, minPrice, maxPrice, imeiFilter]);
+
+  const toggleSelectAll = useCallback(() => {
+    setSelectedProducts(prev => {
+      if (prev.length === filtered.length && filtered.length > 0) {
+        return [];
+      } else {
+        return filtered.map(p => p.id);
+      }
+    });
+  }, [filtered]);
+
+  const toggleSelectProduct = useCallback((id: string) => {
+    setSelectedProducts(prev => {
+      if (prev.includes(id)) {
+        return prev.filter(i => i !== id);
+      } else {
+        return [...prev, id];
+      }
+    });
+  }, []);
+
+  const handleAdjustClick = useCallback((p: Product) => {
+    setAdjustingProduct(p);
+    setIsAdjustModalOpen(true);
+  }, []);
+
+  const handleEditClick = useCallback((p: Product) => {
+    setEditingProduct(p);
+    setIsEditModalOpen(true);
+  }, []);
+
+  const handleDeleteClick = useCallback((id: string) => {
+    const p = products.find(prod => prod.id === id);
+    const pName = p ? p.name : id;
+    if (confirm(`Are you sure you want to delete product "${pName}"?`)) {
+      ERPStore.deleteProduct(id);
+      setRefreshKey(prev => prev + 1);
     }
-
-    const price = p.sellingPrice;
-    const matchesMinPrice = minPrice === '' || price >= Number(minPrice);
-    const matchesMaxPrice = maxPrice === '' || price <= Number(maxPrice);
-
-    let matchesImei = true;
-    if (imeiFilter === 'IMEI_ONLY') matchesImei = p.hasImei === true;
-    if (imeiFilter === 'NO_IMEI') matchesImei = !p.hasImei;
-
-    return (
-      matchesSearch &&
-      matchesCategory &&
-      matchesLowStockParam &&
-      matchesStock &&
-      matchesMinPrice &&
-      matchesMaxPrice &&
-      matchesImei
-    );
-  });
-
-  const toggleSelectAll = () => {
-    if (selectedProducts.length === filtered.length && filtered.length > 0) {
-      setSelectedProducts([]);
-    } else {
-      setSelectedProducts(filtered.map(p => p.id));
-    }
-  };
-
-  const toggleSelectProduct = (id: string) => {
-    if (selectedProducts.includes(id)) {
-      setSelectedProducts(selectedProducts.filter(i => i !== id));
-    } else {
-      setSelectedProducts([...selectedProducts, id]);
-    }
-  };
+  }, [products]);
 
   const handleBulkDelete = () => {
     if (selectedProducts.length === 0) return;
@@ -250,6 +398,15 @@ export const ProductList: React.FC<ProductListProps> = ({
         </div>
 
         <div className="flex items-center gap-2">
+          <button
+            onClick={() => setIsLogsModalOpen(true)}
+            className="px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 border border-slate-200 bg-white hover:bg-slate-50 text-indigo-700 transition-colors shadow-2xs cursor-pointer"
+            title="Stock Adjustment Logs & Audit Trail"
+          >
+            <History className="w-4 h-4 text-indigo-600" />
+            <span className="hidden sm:inline">Stock Logs</span>
+          </button>
+
           <button
             onClick={handlePrintCatalog}
             className="px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 transition-colors shadow-2xs cursor-pointer"
@@ -528,77 +685,25 @@ export const ProductList: React.FC<ProductListProps> = ({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 font-medium">
-                  {filtered.map(p => {
-                    const isChecked = selectedProducts.includes(p.id);
-                    return (
-                      <tr key={p.id} className="hover:bg-slate-50/80 transition-colors">
-                        <td className="py-3 px-4">
-                          <input
-                            type="checkbox"
-                            checked={isChecked}
-                            onChange={() => toggleSelectProduct(p.id)}
-                            className="w-4 h-4 rounded border-slate-300 text-orange-600 focus:ring-orange-500 cursor-pointer"
-                          />
-                        </td>
-                        <td className="py-3 px-4 font-mono font-bold text-slate-500">{p.sku}</td>
-                        <td className="py-3 px-4">
-                          <span className="font-bold text-slate-900 block">{p.name}</span>
-                        </td>
-                        <td className="py-3 px-4 text-slate-600">
-                          <span className="font-semibold text-slate-800">{p.categoryName}</span>
-                          <span className="text-[10px] text-slate-400 block">{p.brandName}</span>
-                        </td>
-                        <td className="py-3 px-4 text-right font-bold text-slate-700">
-                          {p.purchasePrice.toLocaleString()}
-                        </td>
-                        <td className="py-3 px-4 text-right font-extrabold text-blue-900">
-                          {p.sellingPrice.toLocaleString()}
-                        </td>
-                        <td className="py-3 px-4 text-center">
-                          <span
-                            className={`inline-block px-2.5 py-0.5 rounded-full font-extrabold text-[10px] ${
-                              p.stockQuantity === 0
-                                ? 'bg-red-100 text-red-800'
-                                : p.stockQuantity <= p.minStockAlert
-                                ? 'bg-amber-100 text-amber-800'
-                                : 'bg-emerald-100 text-emerald-800'
-                            }`}
-                          >
-                            {p.stockQuantity} Units
-                          </span>
-                        </td>
-                        <td className="py-3 px-4 text-center">
-                          {p.hasImei ? (
-                            <span className="inline-flex items-center gap-1 text-amber-700 font-bold text-[10px] bg-amber-50 px-2 py-0.5 rounded border border-amber-200">
-                              <Smartphone className="w-3 h-3" /> Yes
-                            </span>
-                          ) : (
-                            <span className="text-slate-400 text-[10px]">No</span>
-                          )}
-                        </td>
-                        <td className="py-3 px-4 text-right">
-                          <button
-                            onClick={() => {
-                              if (confirm(`Are you sure you want to delete product "${p.name}"?`)) {
-                                ERPStore.deleteProduct(p.id);
-                                setRefreshKey(prev => prev + 1);
-                              }
-                            }}
-                            className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors cursor-pointer"
-                            title="Delete Product"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                  {filtered.length === 0 && (
+                  {filtered.length === 0 ? (
                     <tr>
                       <td colSpan={9} className="py-12 text-center text-slate-400 font-medium">
                         No products match the selected filter criteria.
                       </td>
                     </tr>
+                  ) : (
+                    filtered.map(p => (
+                      <ProductRow
+                        key={p.id}
+                        product={p}
+                        isSelected={selectedProducts.includes(p.id)}
+                        currencySymbol={settings.currencySymbol}
+                        onSelect={toggleSelectProduct}
+                        onAdjust={handleAdjustClick}
+                        onEdit={handleEditClick}
+                        onDelete={handleDeleteClick}
+                      />
+                    ))
                   )}
                 </tbody>
               </table>
@@ -606,6 +711,34 @@ export const ProductList: React.FC<ProductListProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Edit Product Modal */}
+      <EditProductModal
+        isOpen={isEditModalOpen}
+        product={editingProduct}
+        onClose={() => {
+          setIsEditModalOpen(false);
+          setEditingProduct(null);
+        }}
+        onProductUpdated={() => setRefreshKey(prev => prev + 1)}
+      />
+
+      {/* Stock Adjust Modal */}
+      <StockAdjustModal
+        isOpen={isAdjustModalOpen}
+        product={adjustingProduct}
+        onClose={() => {
+          setIsAdjustModalOpen(false);
+          setAdjustingProduct(null);
+        }}
+        onStockAdjusted={() => setRefreshKey(prev => prev + 1)}
+      />
+
+      {/* Stock Adjustment Logs Modal */}
+      <StockAdjustmentLogsModal
+        isOpen={isLogsModalOpen}
+        onClose={() => setIsLogsModalOpen(false)}
+      />
     </div>
   );
 };

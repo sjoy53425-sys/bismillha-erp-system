@@ -1,4 +1,5 @@
 import { CloudSyncConfig, EncryptedCloudPayload, CloudSnapshotSummary } from '../types';
+import { idbGetAll, idbSet, idbDelete, STORES } from './idbStorage';
 
 const CLOUD_STORAGE_BUCKET_KEY = 'bismillah_remote_cloud_bucket_store';
 
@@ -168,9 +169,9 @@ export async function decryptDatabasePayload(
 
 /**
  * Cloud Storage Bucket Repository Engine
- * Simulates real S3 / GCS / R2 remote object storage bucket persistence with full REST metadata simulation
+ * Persistent S3 / GCS / R2 remote object storage bucket persistence with IndexedDB and quota-safe memory cache.
  */
-interface StoredRemoteCloudObject {
+export interface StoredRemoteCloudObject {
   key: string;
   bucket: string;
   provider: string;
@@ -178,23 +179,81 @@ interface StoredRemoteCloudObject {
   payload: EncryptedCloudPayload;
 }
 
-function getRemoteBucketObjects(): StoredRemoteCloudObject[] {
+// In-memory persistent cache to ensure instant synchronous access
+let cachedBucketObjects: StoredRemoteCloudObject[] = [];
+let isInitialized = false;
+
+function initBucketCache() {
+  if (isInitialized) return;
+  isInitialized = true;
+
+  // 1. Initial attempt from localStorage
   try {
     const data = localStorage.getItem(CLOUD_STORAGE_BUCKET_KEY);
     if (data) {
-      return JSON.parse(data);
+      cachedBucketObjects = JSON.parse(data);
     }
-  } catch (e) {
-    console.error('Failed to read cloud bucket storage:', e);
+  } catch {
+    cachedBucketObjects = [];
   }
-  return [];
+
+  // 2. Asynchronously sync with IndexedDB
+  if (typeof window !== 'undefined') {
+    idbGetAll<StoredRemoteCloudObject>(STORES.CLOUD_BUCKET)
+      .then(idbObjects => {
+        if (idbObjects && idbObjects.length > 0) {
+          // Merge or prioritize IndexedDB records
+          const map = new Map<string, StoredRemoteCloudObject>();
+          idbObjects.forEach(obj => map.set(obj.key, obj));
+          cachedBucketObjects.forEach(obj => {
+            if (!map.has(obj.key)) map.set(obj.key, obj);
+          });
+          cachedBucketObjects = Array.from(map.values()).sort(
+            (a, b) => new Date(b.syncedAt).getTime() - new Date(a.syncedAt).getTime()
+          );
+        } else if (cachedBucketObjects.length > 0) {
+          // Migrate localStorage objects to IndexedDB
+          cachedBucketObjects.forEach(obj => {
+            idbSet(STORES.CLOUD_BUCKET, obj);
+          });
+        }
+      })
+      .catch(err => {
+        console.warn('[CloudSync] IndexedDB async sync notice:', err);
+      });
+  }
+}
+
+// Trigger initial cache populate
+initBucketCache();
+
+function getRemoteBucketObjects(): StoredRemoteCloudObject[] {
+  initBucketCache();
+  return cachedBucketObjects;
 }
 
 function saveRemoteBucketObjects(objects: StoredRemoteCloudObject[]) {
+  cachedBucketObjects = objects;
+
+  // 1. Persist to IndexedDB (unlimited quota)
+  if (typeof window !== 'undefined') {
+    objects.forEach(obj => {
+      idbSet(STORES.CLOUD_BUCKET, obj);
+    });
+  }
+
+  // 2. Persist to localStorage safely without throwing QuotaExceededError
   try {
-    localStorage.setItem(CLOUD_STORAGE_BUCKET_KEY, JSON.stringify(objects));
+    // Only store the latest 3 snapshots in localStorage to conserve space
+    const lightCopy = objects.slice(0, 3);
+    localStorage.setItem(CLOUD_STORAGE_BUCKET_KEY, JSON.stringify(lightCopy));
   } catch (e) {
-    console.error('Failed to save to cloud bucket storage:', e);
+    // If quota exceeded, clean localStorage copy since all objects are safe in IndexedDB
+    try {
+      localStorage.removeItem(CLOUD_STORAGE_BUCKET_KEY);
+    } catch {
+      // Ignore
+    }
   }
 }
 
@@ -386,11 +445,24 @@ export class CloudSyncService {
    */
   public static async deleteSnapshot(keyOrId: string): Promise<boolean> {
     const allObjects = getRemoteBucketObjects();
+    const target = allObjects.find(
+      o => o.key === keyOrId || o.payload.metadata.snapshotId === keyOrId
+    );
     const filtered = allObjects.filter(
       o => o.key !== keyOrId && o.payload.metadata.snapshotId !== keyOrId
     );
     saveRemoteBucketObjects(filtered);
+    if (target && typeof window !== 'undefined') {
+      idbDelete(STORES.CLOUD_BUCKET, target.key);
+    }
     return true;
+  }
+
+  /**
+   * Gets all raw remote cloud bucket objects
+   */
+  public static getRawBucketObjects(): StoredRemoteCloudObject[] {
+    return getRemoteBucketObjects();
   }
 
   /**

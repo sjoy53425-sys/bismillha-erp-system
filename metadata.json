@@ -1,6 +1,6 @@
 {
   "name": "Bismillah Electronics ERP & CRM",
   "description": "Complete ERP, CRM, Accounting, Inventory, Sales & Purchase Management System for Bismillah Electronics And Furniture.",
-  "requestFramePermissions": [],
+  "requestFramePermissions": ["camera"],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

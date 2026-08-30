@@ -24,15 +24,40 @@ import {
   SystemBackupCredentials,
   SessionSecurityConfig,
   User,
+  RoleDefinition,
   UserRole,
   UserStatus,
   UserAccessLog,
   AccessRequest,
   ModulePermissions,
   CustomerPaymentRecord,
-  SupplierPaymentRecord
+  SupplierPaymentRecord,
+  InstallmentSale,
+  InstallmentSchedule,
+  InstallmentStatus,
+  ServiceJobTicket,
+  ServiceStage,
+  WarrantyStatus,
+  Warehouse,
+  StockTransfer,
+  StockTransferStatus,
+  SmsLog,
+  SmsGatewayConfig,
+  PaperSize,
+  DailyFullWorkSummary,
+  ERPDatabase
 } from '../types';
 import { CloudSyncService } from '../utils/cloudSyncService';
+import { FirestoreSync } from '../services/firestoreSyncService';
+import { idbGetAll, idbSet, idbDelete, idbClear, STORES } from '../utils/idbStorage';
+import { ContactStore } from './stores/contactStore';
+import { InventoryStore } from './stores/inventoryStore';
+import { InvoiceStore } from './stores/invoiceStore';
+import { AccountingStore } from './stores/accountingStore';
+import { InstallmentStore } from './stores/installmentStore';
+import { ServiceStore } from './stores/serviceStore';
+import { WarehouseStore } from './stores/warehouseStore';
+import { SmsStore } from './stores/smsStore';
 
 import {
   initialCompanySettings,
@@ -49,14 +74,65 @@ import {
   initialLeads,
   initialNotifications,
   initialUsers,
+  initialRoles,
   initialUserAccessLogs,
   initialAccessRequests,
   initialCustomerPayments,
-  initialSupplierPayments
+  initialSupplierPayments,
+  initialWarehouses,
+  initialInstallmentSales,
+  initialServiceTickets,
+  initialStockTransfers,
+  initialSmsLogs
 } from './initialData';
 
 const STORAGE_KEY = 'bismillah_erp_v1_store';
 const BACKUP_STORAGE_KEY = 'bismillah_erp_backup_snapshots';
+
+// In-memory cache for fast synchronous snapshot queries
+let cachedBackupSnapshots: BackupSnapshot[] = [];
+let isSnapshotsCacheInitialized = false;
+
+function initSnapshotsCache() {
+  if (isSnapshotsCacheInitialized) return;
+  isSnapshotsCacheInitialized = true;
+
+  try {
+    const data = localStorage.getItem(BACKUP_STORAGE_KEY);
+    if (data) {
+      cachedBackupSnapshots = JSON.parse(data);
+    }
+  } catch {
+    cachedBackupSnapshots = [];
+  }
+
+  if (typeof window !== 'undefined') {
+    idbGetAll<BackupSnapshot>(STORES.SNAPSHOTS)
+      .then(idbSnapshots => {
+        if (idbSnapshots && idbSnapshots.length > 0) {
+          const map = new Map<string, BackupSnapshot>();
+          idbSnapshots.forEach(s => map.set(s.id, s));
+          cachedBackupSnapshots.forEach(s => {
+            if (!map.has(s.id)) map.set(s.id, s);
+          });
+          cachedBackupSnapshots = Array.from(map.values()).sort(
+            (a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()
+          );
+        } else if (cachedBackupSnapshots.length > 0) {
+          // Migrate localStorage snapshots to IndexedDB
+          cachedBackupSnapshots.forEach(s => {
+            idbSet(STORES.SNAPSHOTS, s);
+          });
+        }
+      })
+      .catch(err => {
+        console.warn('[DataStore] Snapshots IndexedDB sync notice:', err);
+      });
+  }
+}
+
+// Populate snapshot cache on boot
+initSnapshotsCache();
 const DEFAULT_BACKUP_CONFIG: BackupScheduleConfig = {
   enabled: true,
   intervalMinutes: 60, // Hourly auto-snapshot
@@ -87,35 +163,10 @@ const DEFAULT_SESSION_SECURITY_CONFIG: SessionSecurityConfig = {
   autoBackupOnLock: true
 };
 
-interface ERPDatabase {
-  settings: CompanySettings;
-  customers: Customer[];
-  suppliers: Supplier[];
-  products: Product[];
-  categories: Category[];
-  brands: Brand[];
-  imeiRecords: ImeiRecord[];
-  saleInvoices: SaleInvoice[];
-  salesReturns: SalesReturn[];
-  customerPayments: CustomerPaymentRecord[];
-  purchaseInvoices: PurchaseInvoice[];
-  supplierPayments: SupplierPaymentRecord[];
-  accounts: Account[];
-  transactions: Transaction[];
-  expenses: Expense[];
-  leads: Lead[];
-  followUps: FollowUp[];
-  notifications: AppNotification[];
-  users: User[];
-  userAccessLogs: UserAccessLog[];
-  accessRequests: AccessRequest[];
-  currentUserId?: string;
-}
-
 function syncDatabase(db: ERPDatabase) {
   if (!db) return;
 
-  // 0. Ensure Users, Logs, and Requests collections exist
+  // 0. Ensure Users, Roles, Logs, and Requests collections exist
   if (!db.users || db.users.length === 0) {
     db.users = [...initialUsers];
   } else {
@@ -124,6 +175,17 @@ function syncDatabase(db: ERPDatabase) {
     if (admin) {
       admin.isAuthorizedAllFeatures = true;
     }
+  }
+
+  if (!db.roles || db.roles.length === 0) {
+    db.roles = [...initialRoles];
+  } else {
+    // Ensure standard roles exist in list if missing
+    initialRoles.forEach(initRole => {
+      if (!db.roles!.some(r => r.name.toLowerCase() === initRole.name.toLowerCase())) {
+        db.roles!.push({ ...initRole });
+      }
+    });
   }
 
   if (!db.userAccessLogs) {
@@ -140,6 +202,26 @@ function syncDatabase(db: ERPDatabase) {
 
   if (!db.supplierPayments || db.supplierPayments.length === 0) {
     db.supplierPayments = [...initialSupplierPayments];
+  }
+
+  if (!db.installmentSales) {
+    db.installmentSales = [...initialInstallmentSales];
+  }
+
+  if (!db.serviceTickets) {
+    db.serviceTickets = [...initialServiceTickets];
+  }
+
+  if (!db.warehouses || db.warehouses.length === 0) {
+    db.warehouses = [...initialWarehouses];
+  }
+
+  if (!db.stockTransfers) {
+    db.stockTransfers = [...initialStockTransfers];
+  }
+
+  if (!db.smsLogs) {
+    db.smsLogs = [...initialSmsLogs];
   }
 
   if (!db.currentUserId) {
@@ -232,6 +314,80 @@ function syncDatabase(db: ERPDatabase) {
   }
 }
 
+function getFreshSeedDatabase(): ERPDatabase {
+  return JSON.parse(
+    JSON.stringify({
+      settings: initialCompanySettings,
+      customers: initialCustomers,
+      suppliers: initialSuppliers,
+      products: initialProducts,
+      categories: initialCategories,
+      brands: initialBrands,
+      imeiRecords: initialImeiRecords,
+      saleInvoices: initialSaleInvoices,
+      salesReturns: [],
+      customerPayments: initialCustomerPayments,
+      purchaseInvoices: initialPurchaseInvoices,
+      supplierPayments: initialSupplierPayments,
+      accounts: initialAccounts,
+      transactions: [],
+      expenses: initialExpenses,
+      leads: initialLeads,
+      followUps: [],
+      notifications: initialNotifications,
+      users: initialUsers,
+      userAccessLogs: initialUserAccessLogs,
+      accessRequests: initialAccessRequests,
+      installmentSales: initialInstallmentSales,
+      serviceTickets: initialServiceTickets,
+      warehouses: initialWarehouses,
+      stockTransfers: initialStockTransfers,
+      smsLogs: initialSmsLogs,
+      currentUserId: 'usr-1'
+    })
+  );
+}
+
+function getEmptySlateDatabase(): ERPDatabase {
+  return JSON.parse(
+    JSON.stringify({
+      settings: initialCompanySettings,
+      customers: [],
+      suppliers: [],
+      products: [],
+      categories: [
+        { id: 'cat-1', name: 'General', description: 'General Category' }
+      ],
+      brands: [
+        { id: 'brand-1', name: 'Generic' }
+      ],
+      imeiRecords: [],
+      saleInvoices: [],
+      salesReturns: [],
+      customerPayments: [],
+      purchaseInvoices: [],
+      supplierPayments: [],
+      accounts: initialAccounts.map(acc => ({ ...acc, balance: 0 })),
+      transactions: [],
+      expenses: [],
+      leads: [],
+      followUps: [],
+      notifications: [],
+      users: initialUsers,
+      userAccessLogs: [],
+      accessRequests: [],
+      installmentSales: [],
+      serviceTickets: [],
+      warehouses: [
+        { id: 'wh-1', name: 'Main Warehouse', code: 'MAIN', isDefault: true }
+      ],
+      stockTransfers: [],
+      smsLogs: [],
+      currentUserId: 'usr-1'
+    })
+  );
+}
+
 function loadDatabase(): ERPDatabase {
   try {
     const data = localStorage.getItem(STORAGE_KEY);
@@ -244,44 +400,64 @@ function loadDatabase(): ERPDatabase {
     console.error('Failed to load ERP database from localStorage:', e);
   }
 
-  // Return initial seed data if nothing stored
-  const db: ERPDatabase = {
-    settings: initialCompanySettings,
-    customers: initialCustomers,
-    suppliers: initialSuppliers,
-    products: initialProducts,
-    categories: initialCategories,
-    brands: initialBrands,
-    imeiRecords: initialImeiRecords,
-    saleInvoices: initialSaleInvoices,
-    salesReturns: [],
-    customerPayments: initialCustomerPayments,
-    purchaseInvoices: initialPurchaseInvoices,
-    supplierPayments: initialSupplierPayments,
-    accounts: initialAccounts,
-    transactions: [],
-    expenses: initialExpenses,
-    leads: initialLeads,
-    followUps: [],
-    notifications: initialNotifications,
-    users: initialUsers,
-    userAccessLogs: initialUserAccessLogs,
-    accessRequests: initialAccessRequests,
-    currentUserId: 'usr-1'
-  };
+  // Return fresh deep-cloned initial seed data if nothing stored
+  const db: ERPDatabase = getFreshSeedDatabase();
 
   syncDatabase(db);
-  saveDatabase(db);
+  saveDatabase(db, true);
   return db;
 }
 
-function saveDatabase(db: ERPDatabase) {
+let saveDbTimer: any = null;
+let pendingDbToSave: ERPDatabase | null = null;
+let notifyDebounceTimer: any = null;
+
+function triggerDatabaseUpdatedEvent() {
+  if (notifyDebounceTimer) return;
+  notifyDebounceTimer = setTimeout(() => {
+    notifyDebounceTimer = null;
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new Event('erp_database_updated'));
+    }
+  }, 25);
+}
+
+function flushDatabaseSave(db: ERPDatabase) {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(db));
-    // Dispatch custom event so reactive hooks re-render
-    window.dispatchEvent(new Event('erp_database_updated'));
-  } catch (e) {
-    console.error('Failed to save ERP database:', e);
+    triggerDatabaseUpdatedEvent();
+  } catch (e: any) {
+    console.warn('[Storage] Quota clearance triggered during database save:', e?.message);
+    try {
+      localStorage.removeItem(BACKUP_STORAGE_KEY);
+      localStorage.removeItem('bismillah_remote_cloud_bucket_store');
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(db));
+      triggerDatabaseUpdatedEvent();
+    } catch (retryErr) {
+      console.error('Failed to save ERP database after quota pruning:', retryErr);
+    }
+  }
+}
+
+function saveDatabase(db: ERPDatabase, immediate = false) {
+  pendingDbToSave = db;
+  if (immediate) {
+    if (saveDbTimer) {
+      clearTimeout(saveDbTimer);
+      saveDbTimer = null;
+    }
+    flushDatabaseSave(db);
+    return;
+  }
+
+  // Debounce writes to localStorage to prevent main-thread freezing
+  if (!saveDbTimer) {
+    saveDbTimer = setTimeout(() => {
+      saveDbTimer = null;
+      if (pendingDbToSave) {
+        flushDatabaseSave(pendingDbToSave);
+      }
+    }, 40);
   }
 }
 
@@ -295,46 +471,80 @@ export interface DashboardFilters {
   activityFilter?: DateFilterType;
 }
 
-export function isDateInFilter(
-  dateStr: string | undefined | null,
-  filter: DateFilterType
-): boolean {
-  if (!dateStr) return false;
+export interface ParsedDateInfo {
+  year: number;
+  month: number; // 0-11
+  day: number; // 1-31
+  dateObj: Date;
+  isoDate: string; // YYYY-MM-DD
+}
 
-  let d: Date;
-  if (dateStr.includes('T')) {
-    d = new Date(dateStr);
-  } else if (dateStr.includes('-')) {
-    const parts = dateStr.split('-');
-    if (parts.length === 3) {
-      d = new Date(parseInt(parts[0], 10), parseInt(parts[1], 10) - 1, parseInt(parts[2], 10));
-    } else {
-      d = new Date(dateStr);
-    }
-  } else {
-    d = new Date(dateStr);
+export function parseDateComponents(dateStr: string | undefined | null): ParsedDateInfo | null {
+  if (!dateStr) return null;
+  const cleanStr = String(dateStr).trim();
+  if (!cleanStr) return null;
+
+  // Check for YYYY-MM-DD pattern (e.g., 2026-08-29, 2026-08-29T10:30:00Z, 2026-08-29 04:30 AM)
+  const match = cleanStr.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/);
+  if (match) {
+    const year = parseInt(match[1], 10);
+    const month = parseInt(match[2], 10) - 1;
+    const day = parseInt(match[3], 10);
+    const dateObj = new Date(year, month, day, 12, 0, 0, 0);
+    const isoDate = `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    return { year, month, day, dateObj, isoDate };
   }
 
-  if (isNaN(d.getTime())) return false;
+  // Check for DD-MM-YYYY or DD/MM/YYYY
+  const matchDmy = cleanStr.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})/);
+  if (matchDmy) {
+    const day = parseInt(matchDmy[1], 10);
+    const month = parseInt(matchDmy[2], 10) - 1;
+    const year = parseInt(matchDmy[3], 10);
+    const dateObj = new Date(year, month, day, 12, 0, 0, 0);
+    const isoDate = `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    return { year, month, day, dateObj, isoDate };
+  }
+
+  const d = new Date(cleanStr);
+  if (isNaN(d.getTime())) return null;
+  const year = d.getFullYear();
+  const month = d.getMonth();
+  const day = d.getDate();
+  const isoDate = `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+  return { year, month, day, dateObj: d, isoDate };
+}
+
+export function isDateInFilter(
+  dateStr: string | undefined | null,
+  filter: DateFilterType | string
+): boolean {
+  if (!dateStr) return false;
+  const parsed = parseDateComponents(dateStr);
+  if (!parsed) return false;
 
   const now = new Date();
   const currentYear = now.getFullYear();
   const currentMonth = now.getMonth();
   const currentDay = now.getDate();
 
-  const todayDate = new Date(currentYear, currentMonth, currentDay, 0, 0, 0, 0);
+  const { year: recYear, month: recMonth, day: recDay, dateObj: checkDate } = parsed;
 
-  const recYear = d.getFullYear();
-  const recMonth = d.getMonth();
-  const recDay = d.getDate();
+  const normFilter = String(filter || 'All').trim().toUpperCase();
 
-  if (filter === 'Today') {
+  if (normFilter === 'TODAY' || normFilter === 'DAILY') {
     return recYear === currentYear && recMonth === currentMonth && recDay === currentDay;
   }
 
-  if (filter === 'This Week') {
+  if (normFilter === 'YESTERDAY') {
+    const yest = new Date(currentYear, currentMonth, currentDay - 1);
+    return recYear === yest.getFullYear() && recMonth === yest.getMonth() && recDay === yest.getDate();
+  }
+
+  if (normFilter === 'THIS WEEK' || normFilter === 'THIS_WEEK') {
+    const todayDate = new Date(currentYear, currentMonth, currentDay, 0, 0, 0, 0);
     const dayOfWeek = todayDate.getDay(); // 0 is Sunday
-    const distanceToMonday = (dayOfWeek + 6) % 7; // Monday = 0
+    const distanceToMonday = (dayOfWeek + 6) % 7;
     const startOfWeek = new Date(todayDate);
     startOfWeek.setDate(todayDate.getDate() - distanceToMonday);
     startOfWeek.setHours(0, 0, 0, 0);
@@ -343,16 +553,35 @@ export function isDateInFilter(
     endOfWeek.setDate(startOfWeek.getDate() + 6);
     endOfWeek.setHours(23, 59, 59, 999);
 
-    const checkDate = new Date(recYear, recMonth, recDay, 12, 0, 0, 0);
     return checkDate >= startOfWeek && checkDate <= endOfWeek;
   }
 
-  if (filter === 'This Month') {
+  if (normFilter === 'LAST 7 DAYS' || normFilter === 'LAST_7_DAYS') {
+    const start = new Date(currentYear, currentMonth, currentDay - 6, 0, 0, 0, 0);
+    const end = new Date(currentYear, currentMonth, currentDay, 23, 59, 59, 999);
+    return checkDate >= start && checkDate <= end;
+  }
+
+  if (normFilter === 'THIS MONTH' || normFilter === 'THIS_MONTH' || normFilter === 'MONTHLY') {
     return recYear === currentYear && recMonth === currentMonth;
   }
 
-  if (filter === 'This Year') {
+  if (normFilter === 'LAST MONTH' || normFilter === 'LAST_MONTH') {
+    const lastMonthYear = currentMonth === 0 ? currentYear - 1 : currentYear;
+    const lastMonth = currentMonth === 0 ? 11 : currentMonth - 1;
+    return recYear === lastMonthYear && recMonth === lastMonth;
+  }
+
+  if (normFilter === 'THIS YEAR' || normFilter === 'THIS_YEAR' || normFilter === 'YEARLY') {
     return recYear === currentYear;
+  }
+
+  if (normFilter === 'LAST YEAR' || normFilter === 'LAST_YEAR') {
+    return recYear === currentYear - 1;
+  }
+
+  if (normFilter === 'ALL' || normFilter === 'ALL TIME' || normFilter === 'ALL_TIME') {
+    return true;
   }
 
   return true;
@@ -365,10 +594,49 @@ export class ERPStore {
     return this.db;
   }
 
-  public static resetToSeed() {
-    localStorage.removeItem(STORAGE_KEY);
-    this.db = loadDatabase();
-    window.dispatchEvent(new Event('erp_database_updated'));
+  public static async resetToSeed(syncCloud: boolean = false, emptySlate: boolean = false): Promise<{ success: boolean; counts: any }> {
+    try {
+      localStorage.clear();
+      sessionStorage.clear();
+      try {
+        await idbClear(STORES.SNAPSHOTS);
+        await idbClear(STORES.CLOUD_BUCKET);
+        await idbClear(STORES.KV);
+      } catch (idbErr) {
+        console.warn('[ERPStore] IDB clear warning:', idbErr);
+      }
+
+      const freshDb = emptySlate ? getEmptySlateDatabase() : getFreshSeedDatabase();
+      syncDatabase(freshDb);
+      saveDatabase(freshDb, true);
+      this.db = freshDb;
+
+      // If cloud sync is requested, push clean seed/empty data to Firestore
+      if (syncCloud) {
+        try {
+          await FirestoreSync.pushInitialDataToFirestore();
+        } catch (cloudErr) {
+          console.warn('[ERPStore] Cloud re-seed warning:', cloudErr);
+        }
+      }
+
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new Event('erp_database_updated'));
+      }
+
+      return {
+        success: true,
+        counts: {
+          products: freshDb.products.length,
+          customers: freshDb.customers.length,
+          sales: freshDb.saleInvoices.length,
+          categories: freshDb.categories.length
+        }
+      };
+    } catch (err) {
+      console.error('[ERPStore] Reset to seed error:', err);
+      return { success: false, counts: {} };
+    }
   }
 
   // ================= COMPANY SETTINGS =================
@@ -444,6 +712,7 @@ export class ERPStore {
     };
     this.db.customers.unshift(newCust);
     saveDatabase(this.db);
+    FirestoreSync.syncEntity('customers', newCust.id, newCust);
     return newCust;
   }
 
@@ -460,6 +729,7 @@ export class ERPStore {
 
     this.db.customers[custIndex] = updated;
     saveDatabase(this.db);
+    FirestoreSync.syncEntity('customers', updated.id, updated);
     return updated;
   }
 
@@ -467,8 +737,10 @@ export class ERPStore {
     const custIndex = this.db.customers.findIndex(c => c.id === id || c.customerId === id);
     if (custIndex === -1) return false;
 
+    const existing = this.db.customers[custIndex];
     this.db.customers.splice(custIndex, 1);
     saveDatabase(this.db);
+    FirestoreSync.deleteEntity('customers', existing.id);
     return true;
   }
 
@@ -489,6 +761,7 @@ export class ERPStore {
 
     cust.documents.unshift(newDoc);
     saveDatabase(this.db);
+    FirestoreSync.syncEntity('customers', cust.id, cust);
     return newDoc;
   }
 
@@ -498,6 +771,7 @@ export class ERPStore {
 
     cust.documents = cust.documents.filter(d => d.id !== documentId);
     saveDatabase(this.db);
+    FirestoreSync.syncEntity('customers', cust.id, cust);
     return true;
   }
 
@@ -517,6 +791,7 @@ export class ERPStore {
     };
     this.db.suppliers.unshift(newSup);
     saveDatabase(this.db);
+    FirestoreSync.syncEntity('suppliers', newSup.id, newSup);
     return newSup;
   }
 
@@ -565,12 +840,14 @@ export class ERPStore {
     };
     this.db.categories.push(newCat);
     saveDatabase(this.db);
+    FirestoreSync.syncEntity('categories', newCat.id, newCat);
     return newCat;
   }
 
   public static deleteCategory(id: string) {
     this.db.categories = this.db.categories.filter(c => c.id !== id);
     saveDatabase(this.db);
+    FirestoreSync.deleteEntity('categories', id);
   }
 
   public static getBrands(): Brand[] {
@@ -585,7 +862,65 @@ export class ERPStore {
     };
     this.db.products.unshift(newProd);
     saveDatabase(this.db);
+    FirestoreSync.syncEntity('products', newProd.id, newProd);
     return newProd;
+  }
+
+  public static updateProduct(id: string, updates: Partial<Product>): Product | null {
+    const index = this.db.products.findIndex(p => p.id === id);
+    if (index === -1) return null;
+    this.db.products[index] = { ...this.db.products[index], ...updates };
+    saveDatabase(this.db);
+    FirestoreSync.syncEntity('products', id, this.db.products[index]);
+    return this.db.products[index];
+  }
+
+  public static adjustProductStock(id: string, adjustmentQty: number, reason: string = 'Physical Stock Audit / Direct Inflow'): Product | null {
+    const prod = this.db.products.find(p => p.id === id);
+    if (!prod) return null;
+    const oldQty = prod.stockQuantity;
+    const newStock = Math.max(0, prod.stockQuantity + adjustmentQty);
+    const updated = this.updateProductStock(id, newStock, reason);
+    return updated || prod;
+  }
+
+  public static getProductByImeiOrBarcode(code: string): { product?: Product; imeiRecord?: ImeiRecord } {
+    const q = code.trim().toLowerCase();
+    if (!q) return {};
+
+    // 1. Look for matching IMEI/Serial first in imeiRecords
+    const imei = this.db.imeiRecords.find(
+      r =>
+        r.imei1?.toLowerCase() === q ||
+        r.imei2?.toLowerCase() === q ||
+        r.serialNumber?.toLowerCase() === q
+    );
+
+    if (imei) {
+      const prod = this.db.products.find(p => p.id === imei.productId || p.name.toLowerCase() === imei.productName.toLowerCase());
+      if (prod) {
+        return { product: prod, imeiRecord: imei };
+      }
+    }
+
+    // 2. Look for product by barcode / SKU / Code / ID
+    const prod = this.db.products.find(
+      p =>
+        p.barcode?.toLowerCase() === q ||
+        p.sku?.toLowerCase() === q ||
+        p.code?.toLowerCase() === q ||
+        p.id?.toLowerCase() === q
+    );
+
+    if (prod) {
+      // Find an available IN_STOCK IMEI if applicable
+      const inStockImei = this.db.imeiRecords.find(
+        r => r.productId === prod.id && r.status === 'IN_STOCK'
+      );
+      return { product: prod, imeiRecord: inStockImei };
+    }
+
+    return {};
   }
 
   // ================= IMEI TRACKING =================
@@ -646,10 +981,12 @@ export class ERPStore {
     notes?: string;
   }): SaleInvoice {
     const date = new Date().toISOString().split('T')[0];
-    let customer = invoiceData.customerId ? this.db.customers.find(c => c.id === invoiceData.customerId) : undefined;
+    let customer = invoiceData.customerId
+      ? this.db.customers.find(c => c.id === invoiceData.customerId || c.customerId === invoiceData.customerId)
+      : (invoiceData.customerPhone ? this.db.customers.find(c => c.phone && c.phone === invoiceData.customerPhone) : undefined);
 
-    // Save as new customer if requested or if custom customer details provided
-    if (!customer && invoiceData.saveAsNewCustomer && invoiceData.customerName) {
+    // Save as new customer if requested or if named customer provided with phone
+    if (!customer && (invoiceData.saveAsNewCustomer || (invoiceData.customerPhone && invoiceData.customerPhone.length >= 6)) && invoiceData.customerName) {
       const newCustId = `cust-${Date.now()}`;
       const code = invoiceData.customCustomerId || ERPStore.getNextCustomerId();
       customer = {
@@ -787,6 +1124,10 @@ export class ERPStore {
 
     syncDatabase(this.db);
     saveDatabase(this.db);
+    FirestoreSync.syncEntity('invoices', newInvoice.id, newInvoice);
+    if (customer) {
+      FirestoreSync.syncEntity('customers', customer.id, customer);
+    }
     return newInvoice;
   }
 
@@ -826,6 +1167,7 @@ export class ERPStore {
     this.db.saleInvoices.splice(invIndex, 1);
     syncDatabase(this.db);
     saveDatabase(this.db);
+    FirestoreSync.deleteEntity('invoices', inv.id);
   }
 
   // ================= SALES RETURNS =================
@@ -1317,9 +1659,13 @@ export class ERPStore {
   }
 
   public static deleteSupplier(id: string) {
+    const sup = this.db.suppliers.find(s => s.id === id || s.supplierId === id);
     this.db.suppliers = this.db.suppliers.filter(s => s.id !== id && s.supplierId !== id);
     syncDatabase(this.db);
     saveDatabase(this.db);
+    if (sup) {
+      FirestoreSync.deleteEntity('suppliers', sup.id);
+    }
   }
 
   public static deleteProduct(id: string) {
@@ -1327,6 +1673,7 @@ export class ERPStore {
     this.db.imeiRecords = this.db.imeiRecords.filter(im => im.productId !== id);
     syncDatabase(this.db);
     saveDatabase(this.db);
+    FirestoreSync.deleteEntity('products', id);
   }
 
   public static deleteImeiRecord(id: string) {
@@ -1383,6 +1730,7 @@ export class ERPStore {
     }
 
     saveDatabase(this.db);
+    FirestoreSync.syncEntity('expenses', newExpense.id, newExpense);
     return newExpense;
   }
 
@@ -1595,6 +1943,11 @@ export class ERPStore {
     saveDatabase(this.db);
   }
 
+  public static getLowStockCount(): number {
+    if (!this.db.products) return 0;
+    return this.db.products.filter(p => p.stockQuantity <= (p.minStockAlert ?? 5)).length;
+  }
+
   public static checkAndTriggerAllLowStockAlerts(): number {
     const lowStockItems = this.db.products.filter(p => p.stockQuantity <= p.minStockAlert);
     lowStockItems.forEach(p => {
@@ -1614,14 +1967,17 @@ export class ERPStore {
     const potentialProfit = Math.max(0, totalStockRetail - totalStockCost);
     const potentialMarginPct = totalStockRetail > 0 ? ((potentialProfit / totalStockRetail) * 100) : 0;
 
-    // Calculate historical COGS from sales invoices
+    // Calculate historical COGS from sales invoices with fast Map lookup
+    const prodMap = new Map<string, number>();
+    products.forEach(p => prodMap.set(p.id, p.purchasePrice || 0));
     let totalCogs = 0;
-    db.saleInvoices.forEach(inv => {
-      inv.items.forEach(item => {
-        const prod = products.find(p => p.id === item.productId);
-        const cost = prod ? prod.purchasePrice : (item.unitPrice * 0.75);
-        totalCogs += cost * item.quantity;
-      });
+    (db.saleInvoices || []).forEach(inv => {
+      if (inv.items) {
+        inv.items.forEach(item => {
+          const cost = prodMap.get(item.productId) ?? (item.unitPrice * 0.75);
+          totalCogs += cost * item.quantity;
+        });
+      }
     });
 
     const averageInventory = totalStockCost > 0 ? totalStockCost : 100000;
@@ -1689,10 +2045,19 @@ export class ERPStore {
     for (let i = 6; i >= 0; i--) {
       const d = new Date(today);
       d.setDate(today.getDate() - i);
-      const dateStr = d.toISOString().split('T')[0];
+      const year = d.getFullYear();
+      const month = d.getMonth();
+      const day = d.getDate();
+      const dateStr = `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
 
-      const dayInvoices = invoices.filter(inv => inv.date === dateStr);
-      const dayReturns = returns.filter(ret => ret.date === dateStr);
+      const dayInvoices = invoices.filter(inv => {
+        const p = parseDateComponents(inv.date);
+        return p && p.year === year && p.month === month && p.day === day;
+      });
+      const dayReturns = returns.filter(ret => {
+        const p = parseDateComponents(ret.date);
+        return p && p.year === year && p.month === month && p.day === day;
+      });
 
       const grossRevenue = dayInvoices.reduce((sum, inv) => sum + (inv.grandTotal || 0), 0);
       const refundAmount = dayReturns.reduce((sum, ret) => sum + (ret.refundAmount || 0), 0);
@@ -1741,6 +2106,690 @@ export class ERPStore {
     };
   }
 
+  // ================= 1. COMPREHENSIVE DAILY REPORT =================
+  public static getDailyReport(targetDateStr?: string) {
+    const db = this.db;
+    const now = new Date();
+    const defaultDateStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    const selectedDate = targetDateStr || defaultDateStr;
+    const parsedTarget = parseDateComponents(selectedDate) || parseDateComponents(defaultDateStr)!;
+
+    const invoices = (db.saleInvoices || []).filter(inv => {
+      const p = parseDateComponents(inv.date);
+      return p && p.year === parsedTarget.year && p.month === parsedTarget.month && p.day === parsedTarget.day;
+    });
+
+    const purchases = (db.purchaseInvoices || []).filter(pur => {
+      const p = parseDateComponents(pur.date);
+      return p && p.year === parsedTarget.year && p.month === parsedTarget.month && p.day === parsedTarget.day;
+    });
+
+    const expenses = (db.expenses || []).filter(exp => {
+      const p = parseDateComponents(exp.date);
+      return p && p.year === parsedTarget.year && p.month === parsedTarget.month && p.day === parsedTarget.day;
+    });
+
+    const customerPayments = (db.customerPayments || []).filter(pay => {
+      const p = parseDateComponents(pay.date);
+      return p && p.year === parsedTarget.year && p.month === parsedTarget.month && p.day === parsedTarget.day;
+    });
+
+    const supplierPayments = (db.supplierPayments || []).filter(spay => {
+      const p = parseDateComponents(spay.date);
+      return p && p.year === parsedTarget.year && p.month === parsedTarget.month && p.day === parsedTarget.day;
+    });
+
+    const totalSales = invoices.reduce((sum, inv) => sum + (inv.grandTotal || 0), 0);
+    const totalDiscount = invoices.reduce((sum, inv) => sum + (inv.discount || 0), 0);
+    const invoicePaidCash = invoices.reduce((sum, inv) => sum + (inv.paidAmount || 0), 0);
+    const invoiceDueAmount = invoices.reduce((sum, inv) => sum + (inv.dueAmount || 0), 0);
+
+    const previousDueCollections = customerPayments.reduce((sum, pay) => sum + (pay.amount || 0), 0);
+    const totalCashInflow = invoicePaidCash + previousDueCollections;
+
+    const totalPurchases = purchases.reduce((sum, pur) => sum + (pur.grandTotal || 0), 0);
+    const purchasePaidCash = purchases.reduce((sum, pur) => sum + (pur.paidAmount || 0), 0);
+    const purchaseDueAmount = purchases.reduce((sum, pur) => sum + (pur.dueAmount || 0), 0);
+    const previousSupplierPaid = supplierPayments.reduce((sum, spay) => sum + (spay.amount || 0), 0);
+    const totalExpenses = expenses.reduce((sum, exp) => sum + (exp.amount || 0), 0);
+    const totalCashOutflow = purchasePaidCash + previousSupplierPaid + totalExpenses;
+    const netCashFlow = totalCashInflow - totalCashOutflow;
+
+    // Cost of Goods Sold (COGS) for items sold today
+    const prodCostMap = new Map<string, number>();
+    for (const p of db.products || []) {
+      prodCostMap.set(p.id, p.purchasePrice || 0);
+    }
+
+    let dailyCogs = 0;
+    let totalItemsSold = 0;
+    for (const inv of invoices) {
+      for (const it of inv.items || []) {
+        const cost = prodCostMap.get(it.productId) || (it.unitPrice * 0.75);
+        dailyCogs += cost * (it.quantity || 1);
+        totalItemsSold += (it.quantity || 1);
+      }
+    }
+
+    const grossProfit = totalSales - dailyCogs;
+    const netProfit = grossProfit - totalExpenses;
+    const grossMarginPct = totalSales > 0 ? (grossProfit / totalSales) * 100 : 0;
+    const netMarginPct = totalSales > 0 ? (netProfit / totalSales) * 100 : 0;
+
+    // Payment methods breakdown
+    const paymentMethods: Record<string, number> = {};
+    for (const inv of invoices) {
+      const pm = inv.paymentMethod || 'Cash';
+      paymentMethods[pm] = (paymentMethods[pm] || 0) + (inv.paidAmount || 0);
+    }
+
+    // Expense breakdown by category
+    const expenseByCategory: Record<string, number> = {};
+    for (const exp of expenses) {
+      const cat = exp.category || 'General';
+      expenseByCategory[cat] = (expenseByCategory[cat] || 0) + (exp.amount || 0);
+    }
+
+    return {
+      date: selectedDate,
+      formattedDate: parsedTarget.dateObj.toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' }),
+      totalSales,
+      totalDiscount,
+      invoicePaidCash,
+      invoiceDueAmount,
+      invoiceCount: invoices.length,
+      previousDueCollections,
+      totalCashInflow,
+      totalPurchases,
+      purchasePaidCash,
+      purchaseDueAmount,
+      purchaseCount: purchases.length,
+      previousSupplierPaid,
+      totalExpenses,
+      expenseCount: expenses.length,
+      totalCashOutflow,
+      netCashFlow,
+      dailyCogs,
+      totalItemsSold,
+      grossProfit,
+      netProfit,
+      grossMarginPct,
+      netMarginPct,
+      paymentMethods,
+      expenseByCategory,
+      invoices,
+      purchases,
+      expenses,
+      customerPayments,
+      supplierPayments
+    };
+  }
+
+  // ================= COMPREHENSIVE DAILY FULL WORK SUMMARY =================
+  public static getDailyFullWorkSummary(targetDateStr?: string): DailyFullWorkSummary {
+    const db = this.db;
+    const now = new Date();
+    const defaultDateStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    const selectedDate = targetDateStr || defaultDateStr;
+    const parsedTarget = parseDateComponents(selectedDate) || parseDateComponents(defaultDateStr)!;
+    const isToday =
+      parsedTarget.year === now.getFullYear() &&
+      parsedTarget.month === now.getMonth() &&
+      parsedTarget.day === now.getDate();
+
+    // 1. Sales & Returns
+    const invoices = (db.saleInvoices || []).filter(inv => {
+      const p = parseDateComponents(inv.date);
+      return p && p.year === parsedTarget.year && p.month === parsedTarget.month && p.day === parsedTarget.day;
+    });
+
+    const salesReturns = (db.salesReturns || []).filter(ret => {
+      const p = parseDateComponents(ret.date);
+      return p && p.year === parsedTarget.year && p.month === parsedTarget.month && p.day === parsedTarget.day;
+    });
+
+    const totalSales = invoices.reduce((sum, inv) => sum + (inv.grandTotal || 0), 0);
+    const salesPaidCash = invoices.reduce((sum, inv) => sum + (inv.paidAmount || 0), 0);
+    const salesDueAmount = invoices.reduce((sum, inv) => sum + (inv.dueAmount || 0), 0);
+    const totalDiscount = invoices.reduce((sum, inv) => sum + (inv.discount || 0), 0);
+    const refundAmount = salesReturns.reduce((sum, ret) => sum + (ret.refundAmount || 0), 0);
+    const totalItemsSold = invoices.reduce(
+      (sum, inv) => sum + (inv.items || []).reduce((s, it) => s + (it.quantity || 0), 0),
+      0
+    );
+
+    // 2. Customer Payments & Due Collections
+    const customerPayments = (db.customerPayments || []).filter(pay => {
+      const p = parseDateComponents(pay.date);
+      return p && p.year === parsedTarget.year && p.month === parsedTarget.month && p.day === parsedTarget.day;
+    });
+    const customerDueCollections = customerPayments
+      .filter(p => p.paymentType !== 'Installment')
+      .reduce((sum, pay) => sum + (pay.amount || 0), 0);
+
+    // 3. Installment / EMI Collections
+    const installmentCollections: Array<{
+      id: string;
+      agreementNo: string;
+      customerName: string;
+      customerPhone?: string;
+      installmentNo: number;
+      amount: number;
+      paidDate: string;
+      paymentMethod?: string;
+    }> = [];
+
+    // From customer payments tagged as installment
+    customerPayments
+      .filter(p => p.paymentType === 'Installment')
+      .forEach(cp => {
+        installmentCollections.push({
+          id: cp.id,
+          agreementNo: cp.invoiceNumber || cp.receiptNumber || 'EMI-PAY',
+          customerName: cp.customerName,
+          customerPhone: cp.customerPhone,
+          installmentNo: cp.installmentMonthIndex || 1,
+          amount: cp.amount,
+          paidDate: cp.date,
+          paymentMethod: cp.paymentMethod
+        });
+      });
+
+    // From installment sales schedules
+    (db.installmentSales || []).forEach(inst => {
+      // Check down payment on this date
+      const downP = parseDateComponents(inst.startDate || inst.createdAt);
+      if (
+        downP &&
+        downP.year === parsedTarget.year &&
+        downP.month === parsedTarget.month &&
+        downP.day === parsedTarget.day &&
+        inst.downPayment > 0
+      ) {
+        if (!installmentCollections.some(ic => ic.agreementNo === inst.agreementNo && ic.installmentNo === 0)) {
+          installmentCollections.push({
+            id: `${inst.id}-dp`,
+            agreementNo: inst.agreementNo,
+            customerName: inst.customerName,
+            customerPhone: inst.customerPhone,
+            installmentNo: 0,
+            amount: inst.downPayment,
+            paidDate: inst.startDate || inst.createdAt,
+            paymentMethod: 'Cash'
+          });
+        }
+      }
+
+      (inst.schedules || []).forEach(sch => {
+        if (sch.paidDate) {
+          const sp = parseDateComponents(sch.paidDate);
+          if (
+            sp &&
+            sp.year === parsedTarget.year &&
+            sp.month === parsedTarget.month &&
+            sp.day === parsedTarget.day &&
+            sch.paidAmount > 0
+          ) {
+            const alreadyLogged = installmentCollections.some(
+              ic => ic.agreementNo === inst.agreementNo && ic.installmentNo === sch.installmentNo
+            );
+            if (!alreadyLogged) {
+              installmentCollections.push({
+                id: `${inst.id}-sch-${sch.installmentNo}`,
+                agreementNo: inst.agreementNo,
+                customerName: inst.customerName,
+                customerPhone: inst.customerPhone,
+                installmentNo: sch.installmentNo,
+                amount: sch.paidAmount,
+                paidDate: sch.paidDate,
+                paymentMethod: sch.paymentMethod || 'Cash'
+              });
+            }
+          }
+        }
+      });
+    });
+
+    const installmentCollectionsTotal = installmentCollections.reduce((sum, ic) => sum + ic.amount, 0);
+    const invoiceCashCollections = salesPaidCash;
+    const totalCollections = invoiceCashCollections + customerDueCollections + installmentCollectionsTotal;
+
+    // 4. Purchases & Supplier Payments
+    const purchases = (db.purchaseInvoices || []).filter(pur => {
+      const p = parseDateComponents(pur.date);
+      return p && p.year === parsedTarget.year && p.month === parsedTarget.month && p.day === parsedTarget.day;
+    });
+    const totalPurchases = purchases.reduce((sum, pur) => sum + (pur.grandTotal || 0), 0);
+    const purchasesPaidCash = purchases.reduce((sum, pur) => sum + (pur.paidAmount || 0), 0);
+    const purchasesDueAmount = purchases.reduce((sum, pur) => sum + (pur.dueAmount || 0), 0);
+
+    const supplierPayments = (db.supplierPayments || []).filter(spay => {
+      const p = parseDateComponents(spay.date);
+      return p && p.year === parsedTarget.year && p.month === parsedTarget.month && p.day === parsedTarget.day;
+    });
+    const supplierPaymentsTotal = supplierPayments.reduce((sum, spay) => sum + (spay.amount || 0), 0);
+
+    // 5. Expenses
+    const expenses = (db.expenses || []).filter(exp => {
+      const p = parseDateComponents(exp.date);
+      return p && p.year === parsedTarget.year && p.month === parsedTarget.month && p.day === parsedTarget.day;
+    });
+    const totalExpenses = expenses.reduce((sum, exp) => sum + (exp.amount || 0), 0);
+    const expensesByCategory: Record<string, number> = {};
+    for (const exp of expenses) {
+      const cat = exp.category || 'General';
+      expensesByCategory[cat] = (expensesByCategory[cat] || 0) + (exp.amount || 0);
+    }
+
+    // 6. Net Inflows & Outflows
+    const totalCashInflows = totalCollections;
+    const totalCashOutflows = purchasesPaidCash + supplierPaymentsTotal + totalExpenses;
+    const netCashFlow = totalCashInflows - totalCashOutflows;
+
+    // 7. COGS & Profit
+    const prodCostMap = new Map<string, number>();
+    for (const p of db.products || []) {
+      prodCostMap.set(p.id, p.purchasePrice || 0);
+    }
+
+    let dailyCogs = 0;
+    for (const inv of invoices) {
+      for (const it of inv.items || []) {
+        const cost = prodCostMap.get(it.productId) || (it.unitPrice * 0.75);
+        dailyCogs += cost * (it.quantity || 1);
+      }
+    }
+
+    const grossProfit = Math.max(0, totalSales - dailyCogs);
+    const netProfit = grossProfit - totalExpenses;
+    const grossMarginPct = totalSales > 0 ? (grossProfit / totalSales) * 100 : 0;
+    const netMarginPct = totalSales > 0 ? (netProfit / totalSales) * 100 : 0;
+
+    // 8. Transactions (Ledger / Day Book)
+    const transactions = (db.transactions || []).filter(txn => {
+      const p = parseDateComponents(txn.date);
+      return p && p.year === parsedTarget.year && p.month === parsedTarget.month && p.day === parsedTarget.day;
+    });
+
+    // 9. New Customers & Customer Activity
+    const newCustomers = (db.customers || []).filter(c => {
+      const p = parseDateComponents(c.createdAt);
+      return p && p.year === parsedTarget.year && p.month === parsedTarget.month && p.day === parsedTarget.day;
+    });
+    const transactedCustomerIds = new Set<string>();
+    invoices.forEach(i => i.customerId && transactedCustomerIds.add(i.customerId));
+    customerPayments.forEach(cp => cp.customerId && transactedCustomerIds.add(cp.customerId));
+    const transactedCustomersCount = transactedCustomerIds.size;
+
+    // 10. Service Tickets
+    const serviceTickets = (db.serviceTickets || []).filter(st => {
+      const p = parseDateComponents(st.receivedDate || st.createdAt);
+      return p && p.year === parsedTarget.year && p.month === parsedTarget.month && p.day === parsedTarget.day;
+    });
+
+    // 11. Payment Methods breakdown
+    const paymentMethods: Record<string, number> = {};
+    for (const inv of invoices) {
+      const pm = inv.paymentMethod || 'Cash';
+      paymentMethods[pm] = (paymentMethods[pm] || 0) + (inv.paidAmount || 0);
+    }
+    for (const pay of customerPayments) {
+      const pm = pay.paymentMethod || 'Cash';
+      paymentMethods[pm] = (paymentMethods[pm] || 0) + (pay.amount || 0);
+    }
+
+    const totalTransactionsCount =
+      invoices.length +
+      purchases.length +
+      expenses.length +
+      customerPayments.length +
+      supplierPayments.length +
+      transactions.length;
+
+    return {
+      date: selectedDate,
+      formattedDate: parsedTarget.dateObj.toLocaleDateString('en-US', {
+        weekday: 'long',
+        year: 'numeric',
+        month: 'long',
+        day: 'numeric'
+      }),
+      dayName: parsedTarget.dateObj.toLocaleDateString('en-US', { weekday: 'short' }),
+      isToday,
+      totalSales,
+      invoiceCount: invoices.length,
+      salesPaidCash,
+      salesDueAmount,
+      totalDiscount,
+      totalItemsSold,
+      invoices,
+      salesReturns,
+      refundAmount,
+      invoiceCashCollections,
+      customerDueCollections,
+      installmentCollectionsTotal,
+      totalCollections,
+      customerPayments,
+      installmentCollections,
+      totalPurchases,
+      purchaseCount: purchases.length,
+      purchasesPaidCash,
+      purchasesDueAmount,
+      supplierPaymentsTotal,
+      purchases,
+      supplierPayments,
+      totalExpenses,
+      expenseCount: expenses.length,
+      expenses,
+      expensesByCategory,
+      totalCashInflows,
+      totalCashOutflows,
+      netCashFlow,
+      dailyCogs,
+      grossProfit,
+      netProfit,
+      grossMarginPct,
+      netMarginPct,
+      transactions,
+      totalTransactionsCount,
+      newCustomers,
+      transactedCustomersCount,
+      serviceTickets,
+      paymentMethods
+    };
+  }
+
+  // ================= 2. COMPREHENSIVE MONTHLY REPORT =================
+  public static getMonthlyReport(targetYear?: number, targetMonth?: number) {
+    const db = this.db;
+    const now = new Date();
+    const year = typeof targetYear === 'number' ? targetYear : now.getFullYear();
+    const month = typeof targetMonth === 'number' ? targetMonth : now.getMonth(); // 0-11
+
+    const invoices = (db.saleInvoices || []).filter(inv => {
+      const p = parseDateComponents(inv.date);
+      return p && p.year === year && p.month === month;
+    });
+
+    const purchases = (db.purchaseInvoices || []).filter(pur => {
+      const p = parseDateComponents(pur.date);
+      return p && p.year === year && p.month === month;
+    });
+
+    const expenses = (db.expenses || []).filter(exp => {
+      const p = parseDateComponents(exp.date);
+      return p && p.year === year && p.month === month;
+    });
+
+    const returns = (db.salesReturns || []).filter(ret => {
+      const p = parseDateComponents(ret.date);
+      return p && p.year === year && p.month === month;
+    });
+
+    const totalSales = invoices.reduce((sum, inv) => sum + (inv.grandTotal || 0), 0);
+    const totalCollected = invoices.reduce((sum, inv) => sum + (inv.paidAmount || 0), 0);
+    const totalDue = invoices.reduce((sum, inv) => sum + (inv.dueAmount || 0), 0);
+    const totalPurchases = purchases.reduce((sum, pur) => sum + (pur.grandTotal || 0), 0);
+    const totalExpenses = expenses.reduce((sum, exp) => sum + (exp.amount || 0), 0);
+    const returnAmount = returns.reduce((sum, ret) => sum + (ret.refundAmount || 0), 0);
+
+    const prodCostMap = new Map<string, number>();
+    for (const p of db.products || []) {
+      prodCostMap.set(p.id, p.purchasePrice || 0);
+    }
+
+    let monthlyCogs = 0;
+    const productSalesMap = new Map<string, { name: string; quantity: number; revenue: number; categoryName: string }>();
+    const categorySalesMap = new Map<string, number>();
+
+    for (const inv of invoices) {
+      for (const it of inv.items || []) {
+        const cost = prodCostMap.get(it.productId) || (it.unitPrice * 0.75);
+        monthlyCogs += cost * (it.quantity || 1);
+
+        const currentProd = productSalesMap.get(it.productId) || {
+          name: it.productName || 'Product',
+          quantity: 0,
+          revenue: 0,
+          categoryName: ''
+        };
+        currentProd.quantity += (it.quantity || 1);
+        currentProd.revenue += (it.total || it.unitPrice * (it.quantity || 1));
+        productSalesMap.set(it.productId, currentProd);
+      }
+    }
+
+    // Link category names
+    for (const p of db.products || []) {
+      if (productSalesMap.has(p.id)) {
+        const rec = productSalesMap.get(p.id)!;
+        rec.categoryName = p.categoryName || 'General';
+        categorySalesMap.set(rec.categoryName, (categorySalesMap.get(rec.categoryName) || 0) + rec.revenue);
+      }
+    }
+
+    const grossProfit = totalSales - monthlyCogs - returnAmount;
+    const netProfit = grossProfit - totalExpenses;
+    const grossMarginPct = totalSales > 0 ? (grossProfit / totalSales) * 100 : 0;
+    const netMarginPct = totalSales > 0 ? (netProfit / totalSales) * 100 : 0;
+
+    // Daily breakdown for all days of the selected month
+    const daysInMonth = new Date(year, month + 1, 0).getDate();
+    const dailySeries = [];
+    for (let day = 1; day <= daysInMonth; day++) {
+      const dayStr = `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+      const dayInvs = invoices.filter(inv => parseDateComponents(inv.date)?.day === day);
+      const dayExps = expenses.filter(exp => parseDateComponents(exp.date)?.day === day);
+      const dayPurs = purchases.filter(pur => parseDateComponents(pur.date)?.day === day);
+
+      const daySales = dayInvs.reduce((sum, i) => sum + (i.grandTotal || 0), 0);
+      const dayPaid = dayInvs.reduce((sum, i) => sum + (i.paidAmount || 0), 0);
+      const dayExpense = dayExps.reduce((sum, e) => sum + (e.amount || 0), 0);
+      const dayPurchases = dayPurs.reduce((sum, p) => sum + (p.grandTotal || 0), 0);
+
+      dailySeries.push({
+        day,
+        date: dayStr,
+        label: `${day}`,
+        sales: daySales,
+        paid: dayPaid,
+        expenses: dayExpense,
+        purchases: dayPurchases,
+        invoicesCount: dayInvs.length
+      });
+    }
+
+    const topProducts = Array.from(productSalesMap.values())
+      .sort((a, b) => b.revenue - a.revenue)
+      .slice(0, 5);
+
+    const categoryBreakdown = Array.from(categorySalesMap.entries()).map(([name, amount]) => ({
+      name,
+      amount,
+      percentage: totalSales > 0 ? Math.round((amount / totalSales) * 100) : 0
+    }));
+
+    const expenseByCategory: Record<string, number> = {};
+    for (const exp of expenses) {
+      const cat = exp.category || 'General';
+      expenseByCategory[cat] = (expenseByCategory[cat] || 0) + (exp.amount || 0);
+    }
+
+    const monthName = new Date(year, month, 1).toLocaleDateString('en-US', { month: 'long' });
+
+    return {
+      year,
+      month,
+      monthName,
+      label: `${monthName} ${year}`,
+      totalSales,
+      totalCollected,
+      totalDue,
+      totalPurchases,
+      totalExpenses,
+      returnAmount,
+      monthlyCogs,
+      grossProfit,
+      netProfit,
+      grossMarginPct,
+      netMarginPct,
+      invoiceCount: invoices.length,
+      purchaseCount: purchases.length,
+      expenseCount: expenses.length,
+      dailySeries,
+      topProducts,
+      categoryBreakdown,
+      expenseByCategory,
+      invoices,
+      purchases,
+      expenses
+    };
+  }
+
+  // ================= 3. COMPREHENSIVE YEARLY REPORT =================
+  public static getYearlyReport(targetYear?: number) {
+    const db = this.db;
+    const now = new Date();
+    const year = typeof targetYear === 'number' ? targetYear : now.getFullYear();
+
+    const months = [
+      'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'
+    ];
+
+    const prodCostMap = new Map<string, number>();
+    for (const p of db.products || []) {
+      prodCostMap.set(p.id, p.purchasePrice || 0);
+    }
+
+    const monthlyBreakdown = months.map((monthName, monthIndex) => {
+      const monthInvs = (db.saleInvoices || []).filter(inv => {
+        const p = parseDateComponents(inv.date);
+        return p && p.year === year && p.month === monthIndex;
+      });
+
+      const monthPurs = (db.purchaseInvoices || []).filter(pur => {
+        const p = parseDateComponents(pur.date);
+        return p && p.year === year && p.month === monthIndex;
+      });
+
+      const monthExps = (db.expenses || []).filter(exp => {
+        const p = parseDateComponents(exp.date);
+        return p && p.year === year && p.month === monthIndex;
+      });
+
+      const sales = monthInvs.reduce((sum, inv) => sum + (inv.grandTotal || 0), 0);
+      const paid = monthInvs.reduce((sum, inv) => sum + (inv.paidAmount || 0), 0);
+      const due = monthInvs.reduce((sum, inv) => sum + (inv.dueAmount || 0), 0);
+      const purchases = monthPurs.reduce((sum, pur) => sum + (pur.grandTotal || 0), 0);
+      const expenses = monthExps.reduce((sum, exp) => sum + (exp.amount || 0), 0);
+
+      let cogs = 0;
+      for (const inv of monthInvs) {
+        for (const it of inv.items || []) {
+          const cost = prodCostMap.get(it.productId) || (it.unitPrice * 0.75);
+          cogs += cost * (it.quantity || 1);
+        }
+      }
+
+      const grossProfit = sales - cogs;
+      const netProfit = grossProfit - expenses;
+
+      return {
+        monthIndex,
+        monthName,
+        sales,
+        paid,
+        due,
+        purchases,
+        expenses,
+        cogs,
+        grossProfit,
+        netProfit,
+        invoiceCount: monthInvs.length
+      };
+    });
+
+    const annualSales = monthlyBreakdown.reduce((sum, m) => sum + m.sales, 0);
+    const annualPaid = monthlyBreakdown.reduce((sum, m) => sum + m.paid, 0);
+    const annualDue = monthlyBreakdown.reduce((sum, m) => sum + m.due, 0);
+    const annualPurchases = monthlyBreakdown.reduce((sum, m) => sum + m.purchases, 0);
+    const annualExpenses = monthlyBreakdown.reduce((sum, m) => sum + m.expenses, 0);
+    const annualCogs = monthlyBreakdown.reduce((sum, m) => sum + m.cogs, 0);
+    const annualGrossProfit = annualSales - annualCogs;
+    const annualNetProfit = annualGrossProfit - annualExpenses;
+    const annualGrossMarginPct = annualSales > 0 ? (annualGrossProfit / annualSales) * 100 : 0;
+    const annualNetMarginPct = annualSales > 0 ? (annualNetProfit / annualSales) * 100 : 0;
+    const totalInvoices = monthlyBreakdown.reduce((sum, m) => sum + m.invoiceCount, 0);
+    const avgMonthlyRevenue = Math.round(annualSales / 12);
+
+    // Quarter summaries
+    const q1 = { label: 'Q1 (Jan - Mar)', sales: monthlyBreakdown.slice(0, 3).reduce((s, m) => s + m.sales, 0), profit: monthlyBreakdown.slice(0, 3).reduce((s, m) => s + m.netProfit, 0) };
+    const q2 = { label: 'Q2 (Apr - Jun)', sales: monthlyBreakdown.slice(3, 6).reduce((s, m) => s + m.sales, 0), profit: monthlyBreakdown.slice(3, 6).reduce((s, m) => s + m.netProfit, 0) };
+    const q3 = { label: 'Q3 (Jul - Sep)', sales: monthlyBreakdown.slice(6, 9).reduce((s, m) => s + m.sales, 0), profit: monthlyBreakdown.slice(6, 9).reduce((s, m) => s + m.netProfit, 0) };
+    const q4 = { label: 'Q4 (Oct - Dec)', sales: monthlyBreakdown.slice(9, 12).reduce((s, m) => s + m.sales, 0), profit: monthlyBreakdown.slice(9, 12).reduce((s, m) => s + m.netProfit, 0) };
+
+    const bestMonth = monthlyBreakdown.reduce((max, m) => (m.sales > max.sales ? m : max), monthlyBreakdown[0]);
+
+    return {
+      year,
+      annualSales,
+      annualPaid,
+      annualDue,
+      annualPurchases,
+      annualExpenses,
+      annualCogs,
+      annualGrossProfit,
+      annualNetProfit,
+      annualGrossMarginPct,
+      annualNetMarginPct,
+      totalInvoices,
+      avgMonthlyRevenue,
+      bestMonth,
+      quarters: [q1, q2, q3, q4],
+      monthlyBreakdown
+    };
+  }
+
+  // ================= 4. PRODUCT & INVENTORY STOCK MANAGEMENT =================
+  public static updateProductStock(productId: string, newStock: number, reason: string = 'Stock adjustment'): Product | undefined {
+    const db = this.db;
+    const prod = (db.products || []).find(p => p.id === productId);
+    if (!prod) return undefined;
+
+    const previousStock = prod.stockQuantity;
+    prod.stockQuantity = Math.max(0, newStock);
+
+    // Save adjustment history log
+    if (!db.stockAdjustments) db.stockAdjustments = [];
+    db.stockAdjustments.unshift({
+      id: `adj-${Date.now()}`,
+      productId: prod.id,
+      productName: prod.name,
+      sku: prod.sku,
+      previousStock,
+      newStock: prod.stockQuantity,
+      quantityChange: prod.stockQuantity - previousStock,
+      reason,
+      adjustedBy: db.settings.userName || 'Super Admin',
+      date: new Date().toISOString().split('T')[0],
+      createdAt: new Date().toISOString()
+    });
+
+    saveDatabase(db);
+    return prod;
+  }
+
+  public static quickUpdateProduct(productId: string, updates: Partial<Product>): Product | undefined {
+    const db = this.db;
+    const prod = (db.products || []).find(p => p.id === productId);
+    if (!prod) return undefined;
+
+    Object.assign(prod, updates);
+    saveDatabase(db);
+    return prod;
+  }
+
   // ================= AUTOMATIC BACKUP & RESTORE ENGINE =================
   public static getBackupConfig(): BackupScheduleConfig {
     return this.db.settings.backupConfig || DEFAULT_BACKUP_CONFIG;
@@ -1754,19 +2803,12 @@ export class ERPStore {
   }
 
   public static getBackupSnapshots(): BackupSnapshot[] {
-    try {
-      const data = localStorage.getItem(BACKUP_STORAGE_KEY);
-      if (data) {
-        return JSON.parse(data);
-      }
-    } catch (e) {
-      console.error('Failed to load backup snapshots:', e);
-    }
-    return [];
+    initSnapshotsCache();
+    return cachedBackupSnapshots;
   }
 
   public static createBackupSnapshot(label?: string, isAuto = false): BackupSnapshot {
-    const snapshots = this.getBackupSnapshots();
+    initSnapshotsCache();
     const config = this.getBackupConfig();
     const db = this.db;
 
@@ -1791,18 +2833,30 @@ export class ERPStore {
     };
 
     // Prepend new snapshot
-    snapshots.unshift(snapshot);
+    cachedBackupSnapshots.unshift(snapshot);
 
     // Enforce max snapshots retention
     const max = config.maxSnapshots || 12;
-    if (snapshots.length > max) {
-      snapshots.length = max;
+    if (cachedBackupSnapshots.length > max) {
+      cachedBackupSnapshots.length = max;
     }
 
+    // 1. Save to IndexedDB (multi-MB capacity)
+    if (typeof window !== 'undefined') {
+      idbSet(STORES.SNAPSHOTS, snapshot);
+    }
+
+    // 2. Save lightweight copy to localStorage without throwing quota error
     try {
-      localStorage.setItem(BACKUP_STORAGE_KEY, JSON.stringify(snapshots));
-    } catch (e) {
-      console.error('Failed to save snapshot to localStorage:', e);
+      const lightSnapshots = cachedBackupSnapshots.slice(0, 2);
+      localStorage.setItem(BACKUP_STORAGE_KEY, JSON.stringify(lightSnapshots));
+    } catch {
+      // If localStorage is full, suppress since snapshot is safe in IndexedDB and memory
+      try {
+        localStorage.removeItem(BACKUP_STORAGE_KEY);
+      } catch {
+        // Ignore
+      }
     }
 
     // Update last backup time
@@ -1841,16 +2895,22 @@ export class ERPStore {
   }
 
   public static deleteBackupSnapshot(id: string): boolean {
-    const snapshots = this.getBackupSnapshots();
-    const filtered = snapshots.filter(s => s.id !== id);
-    try {
-      localStorage.setItem(BACKUP_STORAGE_KEY, JSON.stringify(filtered));
-      window.dispatchEvent(new Event('erp_database_updated'));
-      return true;
-    } catch (e) {
-      console.error('Failed to delete snapshot:', e);
-      return false;
+    initSnapshotsCache();
+    cachedBackupSnapshots = cachedBackupSnapshots.filter(s => s.id !== id);
+    
+    if (typeof window !== 'undefined') {
+      idbDelete(STORES.SNAPSHOTS, id);
     }
+
+    try {
+      const lightSnapshots = cachedBackupSnapshots.slice(0, 2);
+      localStorage.setItem(BACKUP_STORAGE_KEY, JSON.stringify(lightSnapshots));
+    } catch {
+      // Ignore
+    }
+
+    window.dispatchEvent(new Event('erp_database_updated'));
+    return true;
   }
 
   public static restoreFromSnapshot(id: string): { success: boolean; message: string } {
@@ -2295,28 +3355,45 @@ export class ERPStore {
     const outOfStockCount = db.products.filter(p => p.stockQuantity <= 0).length;
     const lowStockCount = db.products.filter(p => p.stockQuantity > 0 && p.stockQuantity <= p.minStockAlert).length;
     const expiredProductsCount = 0; // Electronics & Furniture generally don't expire
-    const noSalesProductsCount = db.products.filter(p => {
-      // Check if product appears in any sale item
-      return !db.saleInvoices.some(inv => inv.items.some(it => it.productId === p.id));
-    }).length;
+    
+    // Fast O(1) set lookup for sold products
+    const soldProductIds = new Set<string>();
+    const saleInvs = db.saleInvoices || [];
+    for (let i = 0; i < saleInvs.length; i++) {
+      const items = saleInvs[i].items;
+      if (items) {
+        for (let j = 0; j < items.length; j++) {
+          soldProductIds.add(items[j].productId);
+        }
+      }
+    }
+    const noSalesProductsCount = db.products.filter(p => !soldProductIds.has(p.id)).length;
 
     // 6. Sales Summary
-    const salesInFilter = db.saleInvoices.filter(inv => isDateInFilter(inv.date, salesFilter));
+    const salesInFilter = saleInvs.filter(inv => isDateInFilter(inv.date, salesFilter));
     const totalSalesAmount = salesInFilter.reduce((sum, inv) => sum + (inv.grandTotal || 0), 0);
-    const returnAmount = db.salesReturns
+    const returnAmount = (db.salesReturns || [])
       .filter(ret => isDateInFilter(ret.date, salesFilter))
       .reduce((sum, ret) => sum + (ret.refundAmount || 0), 0);
 
-    // Calculate COGS (Cost of Goods Sold)
+    // Fast COGS calculation with productCostMap
+    const productCostMap = new Map<string, number>();
+    for (let i = 0; i < db.products.length; i++) {
+      const p = db.products[i];
+      productCostMap.set(p.id, p.purchasePrice || 0);
+    }
+
     let cogs = 0;
-    salesInFilter.forEach(inv => {
-      inv.items.forEach(item => {
-        const prod = db.products.find(p => p.id === item.productId);
-        if (prod) {
-          cogs += ((prod.purchasePrice || 0) * item.quantity);
+    for (let i = 0; i < salesInFilter.length; i++) {
+      const items = salesInFilter[i].items;
+      if (items) {
+        for (let j = 0; j < items.length; j++) {
+          const item = items[j];
+          const cost = productCostMap.get(item.productId) || (item.unitPrice * 0.75);
+          cogs += cost * item.quantity;
         }
-      });
-    });
+      }
+    }
 
     const grossProfit = totalSalesAmount - cogs - returnAmount;
 
@@ -2681,6 +3758,185 @@ export class ERPStore {
     return logs.filter(l => l.action === 'LOGIN' || l.action === 'FAILED_LOGIN' || l.action === 'LOGOUT' || l.action === 'ACCESS_REQUESTED' || l.action === 'ACCESS_GRANTED');
   }
 
+  // ==================== ROLE & PERMISSION MANAGEMENT ====================
+
+  static getRoles(): RoleDefinition[] {
+    const db = loadDatabase();
+    if (!db.roles || db.roles.length === 0) {
+      db.roles = [...initialRoles];
+      saveDatabase(db);
+    }
+    return db.roles;
+  }
+
+  static getRoleById(id: string): RoleDefinition | undefined {
+    const db = loadDatabase();
+    return (db.roles || []).find(r => r.id === id || r.name.toLowerCase() === id.toLowerCase());
+  }
+
+  static addRole(roleData: Omit<RoleDefinition, 'id' | 'createdAt'>): RoleDefinition {
+    const db = loadDatabase();
+    if (!db.roles) db.roles = [...initialRoles];
+
+    // Check duplicate role name
+    const existing = db.roles.find(r => r.name.trim().toLowerCase() === roleData.name.trim().toLowerCase());
+    if (existing) {
+      throw new Error(`Role "${roleData.name}" already exists`);
+    }
+
+    const newRole: RoleDefinition = {
+      id: `role-${Date.now()}`,
+      name: roleData.name.trim(),
+      description: roleData.description || '',
+      isSystemRole: false,
+      status: roleData.status || 'Active',
+      permissions: { ...roleData.permissions },
+      color: roleData.color || 'blue',
+      badgeBg: roleData.badgeBg,
+      createdAt: new Date().toISOString().split('T')[0],
+      updatedAt: new Date().toISOString().split('T')[0]
+    };
+
+    db.roles.push(newRole);
+
+    const log: UserAccessLog = {
+      id: `log-${Date.now()}`,
+      userId: 'usr-1',
+      userName: 'Super Admin',
+      userRole: 'Super Admin',
+      action: 'ACCESS_GRANTED',
+      details: `Created new System Role: "${newRole.name}" with custom module access policies`,
+      ipAddress: '103.145.72.10',
+      device: 'Role & Policy Manager',
+      timestamp: new Date().toLocaleString()
+    };
+    if (!db.userAccessLogs) db.userAccessLogs = [];
+    db.userAccessLogs.unshift(log);
+
+    saveDatabase(db);
+    return newRole;
+  }
+
+  static updateRole(id: string, updates: Partial<RoleDefinition>): RoleDefinition {
+    const db = loadDatabase();
+    if (!db.roles) db.roles = [...initialRoles];
+
+    const index = db.roles.findIndex(r => r.id === id || r.name.toLowerCase() === id.toLowerCase());
+    if (index === -1) {
+      throw new Error(`Role with ID "${id}" not found`);
+    }
+
+    const oldRole = db.roles[index];
+    const updatedRole: RoleDefinition = {
+      ...oldRole,
+      ...updates,
+      updatedAt: new Date().toISOString().split('T')[0]
+    };
+
+    // If role name changed, update all users with that role
+    if (updates.name && updates.name !== oldRole.name && db.users) {
+      db.users.forEach(u => {
+        if (u.role === oldRole.name) {
+          u.role = updates.name!;
+        }
+      });
+    }
+
+    db.roles[index] = updatedRole;
+
+    const log: UserAccessLog = {
+      id: `log-${Date.now()}`,
+      userId: 'usr-1',
+      userName: 'Super Admin',
+      userRole: 'Super Admin',
+      action: 'PERMISSION_UPDATED',
+      details: `Updated role profile & permissions for "${updatedRole.name}"`,
+      ipAddress: '103.145.72.10',
+      device: 'Role & Policy Manager',
+      timestamp: new Date().toLocaleString()
+    };
+    if (!db.userAccessLogs) db.userAccessLogs = [];
+    db.userAccessLogs.unshift(log);
+
+    saveDatabase(db);
+    return updatedRole;
+  }
+
+  static setRoleStatus(id: string, status: 'Active' | 'Inactive'): RoleDefinition {
+    const db = loadDatabase();
+    if (!db.roles) db.roles = [...initialRoles];
+
+    const index = db.roles.findIndex(r => r.id === id || r.name.toLowerCase() === id.toLowerCase());
+    if (index === -1) {
+      throw new Error(`Role with ID "${id}" not found`);
+    }
+
+    if (db.roles[index].name === 'Super Admin' && status === 'Inactive') {
+      throw new Error('Super Admin role cannot be deactivated');
+    }
+
+    db.roles[index].status = status;
+    db.roles[index].updatedAt = new Date().toISOString().split('T')[0];
+    const target = db.roles[index];
+
+    const log: UserAccessLog = {
+      id: `log-${Date.now()}`,
+      userId: 'usr-1',
+      userName: 'Super Admin',
+      userRole: 'Super Admin',
+      action: status === 'Active' ? 'ACCESS_GRANTED' : 'ACCESS_RESTRICTED',
+      details: `Changed role status for "${target.name}" to ${status}`,
+      ipAddress: '103.145.72.10',
+      device: 'Role & Policy Manager',
+      timestamp: new Date().toLocaleString()
+    };
+    if (!db.userAccessLogs) db.userAccessLogs = [];
+    db.userAccessLogs.unshift(log);
+
+    saveDatabase(db);
+    return target;
+  }
+
+  static deleteRole(id: string, fallbackRoleName = 'Sales Staff'): boolean {
+    const db = loadDatabase();
+    if (!db.roles) return false;
+
+    const target = db.roles.find(r => r.id === id || r.name.toLowerCase() === id.toLowerCase());
+    if (!target) return false;
+
+    if (target.isSystemRole && (target.name === 'Super Admin' || target.name === 'Admin')) {
+      throw new Error(`Core system role "${target.name}" cannot be deleted`);
+    }
+
+    // Reassign users with this role to fallback role
+    if (db.users) {
+      db.users.forEach(u => {
+        if (u.role === target.name) {
+          u.role = fallbackRoleName;
+        }
+      });
+    }
+
+    db.roles = db.roles.filter(r => r.id !== target.id);
+
+    const log: UserAccessLog = {
+      id: `log-${Date.now()}`,
+      userId: 'usr-1',
+      userName: 'Super Admin',
+      userRole: 'Super Admin',
+      action: 'ACCESS_RESTRICTED',
+      details: `Deleted role "${target.name}" and reassigned associated users to "${fallbackRoleName}"`,
+      ipAddress: '103.145.72.10',
+      device: 'Role & Policy Manager',
+      timestamp: new Date().toLocaleString()
+    };
+    if (!db.userAccessLogs) db.userAccessLogs = [];
+    db.userAccessLogs.unshift(log);
+
+    saveDatabase(db);
+    return true;
+  }
+
   static recordUserLogin(params: {
     userId: string;
     userName?: string;
@@ -2880,4 +4136,244 @@ export class ERPStore {
     }
     return null;
   }
+
+  // ================= INSTALLMENT & EMI STORE FACADE =================
+  static getInstallmentSales(): InstallmentSale[] {
+    return InstallmentStore.getInstallmentSales(this.db);
+  }
+
+  static getInstallmentSaleById(id: string): InstallmentSale | undefined {
+    return InstallmentStore.getInstallmentSaleById(this.db, id);
+  }
+
+  static calculateInstallmentPlan(params: Parameters<typeof InstallmentStore.calculateInstallmentPlan>[0]) {
+    return InstallmentStore.calculateInstallmentPlan(params);
+  }
+
+  static createInstallmentSale(saleData: Omit<InstallmentSale, 'id' | 'createdAt'>): InstallmentSale {
+    const sale = InstallmentStore.createInstallmentSale(this.db, saleData);
+    saveDatabase(this.db);
+    return sale;
+  }
+
+  static recordInstallmentPayment(
+    installmentSaleId: string,
+    installmentNo: number,
+    payment: Parameters<typeof InstallmentStore.recordInstallmentPayment>[3]
+  ) {
+    const res = InstallmentStore.recordInstallmentPayment(this.db, installmentSaleId, installmentNo, payment);
+    if (res.success) saveDatabase(this.db);
+    return res;
+  }
+
+  static getInstallmentAnalytics() {
+    return InstallmentStore.getInstallmentAnalytics(this.db);
+  }
+
+  // ================= WARRANTY & SERVICE STORE FACADE =================
+  static getServiceTickets(): ServiceJobTicket[] {
+    return ServiceStore.getServiceTickets(this.db);
+  }
+
+  static getServiceTicketById(id: string): ServiceJobTicket | undefined {
+    return ServiceStore.getServiceTicketById(this.db, id);
+  }
+
+  static lookupWarranty(query: string) {
+    return ServiceStore.lookupWarrantyByImeiOrPhone(this.db, query);
+  }
+
+  static createServiceTicket(ticketData: Omit<ServiceJobTicket, 'id' | 'createdAt'>): ServiceJobTicket {
+    const ticket = ServiceStore.createServiceTicket(this.db, ticketData);
+    saveDatabase(this.db);
+    return ticket;
+  }
+
+  static updateServiceStage(ticketId: string, stage: ServiceStage, notes?: string, technician?: string) {
+    const ticket = ServiceStore.updateServiceStage(this.db, ticketId, stage, notes, technician);
+    if (ticket) saveDatabase(this.db);
+    return ticket;
+  }
+
+  static updateServiceCostAndPayment(ticketId: string, updates: Parameters<typeof ServiceStore.updateServiceCostAndPayment>[2]) {
+    const ticket = ServiceStore.updateServiceCostAndPayment(this.db, ticketId, updates);
+    if (ticket) saveDatabase(this.db);
+    return ticket;
+  }
+
+  static getServiceAnalytics() {
+    return ServiceStore.getServiceAnalytics(this.db);
+  }
+
+  // ================= WAREHOUSE & STOCK TRANSFER FACADE =================
+  static getWarehouses(): Warehouse[] {
+    return WarehouseStore.getWarehouses(this.db);
+  }
+
+  static addWarehouse(wh: Omit<Warehouse, 'id'>): Warehouse {
+    const warehouse = WarehouseStore.addWarehouse(this.db, wh);
+    saveDatabase(this.db);
+    return warehouse;
+  }
+
+  static updateWarehouse(id: string, updates: Partial<Warehouse>): Warehouse | null {
+    const warehouse = WarehouseStore.updateWarehouse(this.db, id, updates);
+    if (warehouse) saveDatabase(this.db);
+    return warehouse;
+  }
+
+  static getStockTransfers(): StockTransfer[] {
+    return WarehouseStore.getStockTransfers(this.db);
+  }
+
+  static createStockTransfer(transfer: Omit<StockTransfer, 'id' | 'createdAt'>): StockTransfer {
+    const tr = WarehouseStore.createStockTransfer(this.db, transfer);
+    saveDatabase(this.db);
+    return tr;
+  }
+
+  static updateTransferStatus(transferId: string, status: StockTransferStatus, receivedBy?: string) {
+    const tr = WarehouseStore.updateTransferStatus(this.db, transferId, status, receivedBy);
+    if (tr) saveDatabase(this.db);
+    return tr;
+  }
+
+  // ================= SMS & WHATSAPP GATEWAY FACADE =================
+  static getSmsGatewayConfig(): SmsGatewayConfig {
+    return SmsStore.getSmsGatewayConfig(this.db);
+  }
+
+  static updateSmsGatewayConfig(config: Partial<SmsGatewayConfig>): SmsGatewayConfig {
+    const cfg = SmsStore.updateSmsGatewayConfig(this.db, config);
+    saveDatabase(this.db);
+    return cfg;
+  }
+
+  static getSmsLogs(): SmsLog[] {
+    return SmsStore.getSmsLogs(this.db);
+  }
+
+  static dispatchSmsOrWhatsApp(params: Parameters<typeof SmsStore.dispatchMessage>[1]) {
+    const res = SmsStore.dispatchMessage(this.db, params);
+    saveDatabase(this.db);
+    return res;
+  }
+
+  // ================= CLOUD SYNC & AUTH HELPERS =================
+  static updateCurrentUserId(userId: string) {
+    this.db.currentUserId = userId;
+    saveDatabase(this.db);
+  }
+
+  static addUserAccessLog(log: any) {
+    if (!this.db.userAccessLogs) {
+      this.db.userAccessLogs = [];
+    }
+    const newLog: UserAccessLog = {
+      ...log,
+      id: `log-${Math.random().toString(36).substring(2, 9)}`,
+      timestamp: log.timestamp || new Date().toISOString()
+    };
+    this.db.userAccessLogs.unshift(newLog);
+    saveDatabase(this.db);
+  }
+
+  static addSmsLog(log: any) {
+    if (!this.db.smsLogs) {
+      this.db.smsLogs = [];
+    }
+    const newLog: SmsLog = {
+      ...log,
+      id: `sms-${Math.random().toString(36).substring(2, 9)}`,
+      sentAt: log.sentAt || log.timestamp || new Date().toISOString()
+    };
+    this.db.smsLogs.unshift(newLog);
+    saveDatabase(this.db);
+  }
+
+  static syncRemoteProducts(products: Product[]) {
+    this.db.products = products;
+    saveDatabase(this.db);
+  }
+
+  static syncRemoteInvoices(invoices: SaleInvoice[]) {
+    this.db.saleInvoices = invoices;
+    saveDatabase(this.db);
+  }
+
+  static syncRemoteCustomers(customers: Customer[]) {
+    this.db.customers = customers;
+    saveDatabase(this.db);
+  }
+
+  static syncRemoteInstallments(installments: InstallmentSale[]) {
+    this.db.installmentSales = installments;
+    saveDatabase(this.db);
+  }
+
+  static syncRemoteServiceTickets(tickets: ServiceJobTicket[]) {
+    this.db.serviceTickets = tickets;
+    saveDatabase(this.db);
+  }
+
+  static syncRemoteExpenses(expenses: Expense[]) {
+    this.db.expenses = expenses;
+    saveDatabase(this.db);
+  }
+
+  static syncRemoteSuppliers(suppliers: Supplier[]) {
+    this.db.suppliers = suppliers;
+    saveDatabase(this.db);
+  }
+
+  static syncRemoteAccounts(accounts: Account[]) {
+    this.db.accounts = accounts;
+    saveDatabase(this.db);
+  }
+
+  static syncRemoteCategories(categories: Category[]) {
+    this.db.categories = categories;
+    saveDatabase(this.db);
+  }
+
+  static syncRemoteBrands(brands: any[]) {
+    this.db.brands = brands;
+    saveDatabase(this.db);
+  }
+
+  static syncRemoteImeiRecords(imeis: ImeiRecord[]) {
+    this.db.imeiRecords = imeis;
+    saveDatabase(this.db);
+  }
+
+  static syncRemotePurchaseInvoices(invoices: any[]) {
+    this.db.purchaseInvoices = invoices;
+    saveDatabase(this.db);
+  }
+
+  static syncRemoteWarehouses(warehouses: any[]) {
+    this.db.warehouses = warehouses;
+    saveDatabase(this.db);
+  }
+
+  static syncRemoteStockTransfers(transfers: any[]) {
+    this.db.stockTransfers = transfers;
+    saveDatabase(this.db);
+  }
+
+  static syncRemoteSettings(settings: CompanySettings) {
+    this.db.settings = settings;
+    saveDatabase(this.db);
+  }
 }
+
+export {
+  ContactStore,
+  InventoryStore,
+  InvoiceStore,
+  AccountingStore,
+  InstallmentStore,
+  ServiceStore,
+  WarehouseStore,
+  SmsStore
+};

@@ -26,6 +26,7 @@ import {
 } from 'lucide-react';
 import { ERPStore } from '../../db/dataStore';
 import { useLanguage } from '../../context/LanguageContext';
+import { DailyWorkSummaryModal } from './DailyWorkSummaryModal';
 
 interface DailySalesRevenueChartProps {
   onNavigate: (route: string) => void;
@@ -42,6 +43,13 @@ export const DailySalesRevenueChart: React.FC<DailySalesRevenueChartProps> = ({
   const [activeView, setActiveView] = useState<'revenue' | 'comparison' | 'volume'>('revenue');
   const [hoveredIndex, setHoveredIndex] = useState<number | null>(null);
   const [dataVersion, setDataVersion] = useState(0);
+  const [isDailyWorkModalOpen, setIsDailyWorkModalOpen] = useState(false);
+  const [selectedModalDate, setSelectedModalDate] = useState<string | undefined>(undefined);
+
+  const handleOpenDayWork = (dateStr?: string) => {
+    setSelectedModalDate(dateStr);
+    setIsDailyWorkModalOpen(true);
+  };
 
   // Re-fetch data on real-time database changes
   useEffect(() => {
@@ -167,38 +175,50 @@ export const DailySalesRevenueChart: React.FC<DailySalesRevenueChartProps> = ({
           </p>
         </div>
 
-        {/* View Mode Switcher */}
-        <div className="flex items-center gap-1.5 p-1 bg-slate-100/80 rounded-xl border border-slate-200/70 self-start sm:self-auto">
+        {/* View Mode Switcher & Open Day Summary Action */}
+        <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
           <button
-            onClick={() => setActiveView('revenue')}
-            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-              activeView === 'revenue'
-                ? 'bg-white text-blue-600 shadow-2xs'
-                : 'text-slate-600 hover:text-slate-900'
-            }`}
+            type="button"
+            onClick={() => handleOpenDayWork()}
+            className="px-3 py-1.5 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-sm shadow-blue-600/20 transition-all cursor-pointer"
+            title="View Complete Daily Transactions, Collections, Sales & Purchases"
           >
-            {isBN ? 'মোট রাজস্ব' : 'Revenue'}
+            <Calendar className="w-3.5 h-3.5" />
+            <span>{isBN ? 'আজকের পূর্ণাঙ্গ হিসাব' : "Today's Full Work"}</span>
           </button>
-          <button
-            onClick={() => setActiveView('comparison')}
-            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-              activeView === 'comparison'
-                ? 'bg-white text-blue-600 shadow-2xs'
-                : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            {isBN ? 'আদায় বনাম বকেয়া' : 'Paid vs Due'}
-          </button>
-          <button
-            onClick={() => setActiveView('volume')}
-            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-              activeView === 'volume'
-                ? 'bg-white text-blue-600 shadow-2xs'
-                : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            {isBN ? 'ইনভয়েস সংখ্যা' : 'Invoice Count'}
-          </button>
+
+          <div className="flex items-center gap-1 p-1 bg-slate-100/80 rounded-xl border border-slate-200/70">
+            <button
+              onClick={() => setActiveView('revenue')}
+              className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                activeView === 'revenue'
+                  ? 'bg-white text-blue-600 shadow-2xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              {isBN ? 'মোট রাজস্ব' : 'Revenue'}
+            </button>
+            <button
+              onClick={() => setActiveView('comparison')}
+              className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                activeView === 'comparison'
+                  ? 'bg-white text-blue-600 shadow-2xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              {isBN ? 'আদায় বনাম বকেয়া' : 'Paid vs Due'}
+            </button>
+            <button
+              onClick={() => setActiveView('volume')}
+              className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                activeView === 'volume'
+                  ? 'bg-white text-blue-600 shadow-2xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              {isBN ? 'ইনভয়েস' : 'Volume'}
+            </button>
+          </div>
         </div>
       </div>
 
@@ -266,7 +286,8 @@ export const DailySalesRevenueChart: React.FC<DailySalesRevenueChartProps> = ({
             margin={{ top: 15, right: 10, left: -10, bottom: 5 }}
             onMouseMove={state => {
               if (state && state.activeTooltipIndex !== undefined) {
-                setHoveredIndex(state.activeTooltipIndex);
+                const idx = Number(state.activeTooltipIndex);
+                if (!isNaN(idx)) setHoveredIndex(idx);
               }
             }}
             onMouseLeave={() => setHoveredIndex(null)}
@@ -333,6 +354,10 @@ export const DailySalesRevenueChart: React.FC<DailySalesRevenueChartProps> = ({
                 name={isBN ? 'দৈনিক বিক্রয় রাজস্ব' : 'Daily Revenue'}
                 radius={[6, 6, 0, 0]}
                 maxBarSize={48}
+                onClick={(entry: any) => {
+                  if (entry && entry.date) handleOpenDayWork(entry.date);
+                }}
+                className="cursor-pointer"
               >
                 {days.map((entry, index) => {
                   const isPeak = peakDay && entry.date === peakDay.date && entry.revenue > 0;
@@ -340,6 +365,8 @@ export const DailySalesRevenueChart: React.FC<DailySalesRevenueChartProps> = ({
                   return (
                     <Cell
                       key={`cell-${index}`}
+                      cursor="pointer"
+                      onClick={() => handleOpenDayWork(entry.date)}
                       fill={
                         isHovered
                           ? '#1d4ed8'
@@ -363,6 +390,10 @@ export const DailySalesRevenueChart: React.FC<DailySalesRevenueChartProps> = ({
                   fill="url(#paidAmountGradient)"
                   radius={[6, 6, 0, 0]}
                   maxBarSize={32}
+                  className="cursor-pointer"
+                  onClick={(entry: any) => {
+                    if (entry && entry.date) handleOpenDayWork(entry.date);
+                  }}
                 />
                 <Bar
                   dataKey="dueAmount"
@@ -370,6 +401,10 @@ export const DailySalesRevenueChart: React.FC<DailySalesRevenueChartProps> = ({
                   fill="url(#dueAmountGradient)"
                   radius={[6, 6, 0, 0]}
                   maxBarSize={32}
+                  className="cursor-pointer"
+                  onClick={(entry: any) => {
+                    if (entry && entry.date) handleOpenDayWork(entry.date);
+                  }}
                 />
               </>
             )}
@@ -381,14 +416,67 @@ export const DailySalesRevenueChart: React.FC<DailySalesRevenueChartProps> = ({
                 fill="url(#volumeGradient)"
                 radius={[6, 6, 0, 0]}
                 maxBarSize={44}
+                className="cursor-pointer"
+                onClick={(entry: any) => {
+                  if (entry && entry.date) handleOpenDayWork(entry.date);
+                }}
               />
             )}
           </BarChart>
         </ResponsiveContainer>
       </div>
 
+      {/* Days to Sale Interactive Cards Row (Click to view full work) */}
+      <div className="mt-4 pt-3 border-t border-slate-100">
+        <div className="flex items-center justify-between mb-2">
+          <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-700 flex items-center gap-1.5">
+            <Calendar className="w-3.5 h-3.5 text-blue-600" />
+            {isBN ? 'দিনভিত্তিক পূর্ণাঙ্গ কাজের খতিয়ান (ক্লিক করুন)' : 'Daily Work Telemetry (Click Day to Open)'}
+          </span>
+          <span className="text-[10px] text-blue-600 font-semibold">
+            {isBN ? 'যেকোনো দিনে ক্লিক করে সারাদিনের হিসাব ও ক্লোজিং দেখুন' : 'Click any day card to view transactions & closing'}
+          </span>
+        </div>
+
+        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2">
+          {days.map(d => {
+            const isToday = d.date === new Date().toISOString().split('T')[0];
+            return (
+              <button
+                key={d.date}
+                type="button"
+                onClick={() => handleOpenDayWork(d.date)}
+                className={`p-2.5 rounded-xl text-left border transition-all cursor-pointer group hover:scale-[1.02] ${
+                  isToday
+                    ? 'bg-blue-50/70 border-blue-300 ring-1 ring-blue-500/30'
+                    : 'bg-white hover:bg-slate-50 border-slate-200'
+                }`}
+              >
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold text-slate-800 group-hover:text-blue-600 transition-colors">
+                    {d.label}
+                  </span>
+                  {isToday && (
+                    <span className="px-1.5 py-0.2 rounded-full bg-blue-600 text-white text-[9px] font-extrabold">
+                      {isBN ? 'আজ' : 'Today'}
+                    </span>
+                  )}
+                </div>
+                <div className="text-xs font-black text-slate-900 mt-1">
+                  {formatCurrency(d.revenue)}
+                </div>
+                <div className="flex items-center justify-between text-[10px] text-slate-500 mt-1 font-medium">
+                  <span className="text-emerald-600 font-bold">{formatCurrency(d.paidAmount)}</span>
+                  <span>{d.invoiceCount} {isBN ? 'বিল' : 'inv'}</span>
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
       {/* Legend & Quick Actions Footer */}
-      <div className="mt-4 pt-3.5 border-t border-slate-100 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs">
+      <div className="mt-3 pt-3 border-t border-slate-100 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs">
         <div className="flex flex-wrap items-center gap-4 text-slate-600 font-medium">
           {activeView === 'revenue' && (
             <>
@@ -426,6 +514,13 @@ export const DailySalesRevenueChart: React.FC<DailySalesRevenueChartProps> = ({
 
         <div className="flex items-center gap-2 self-end sm:self-auto">
           <button
+            onClick={() => handleOpenDayWork()}
+            className="px-3 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 rounded-lg font-bold flex items-center gap-1.5 transition-colors cursor-pointer border border-emerald-200"
+          >
+            <Calendar className="w-3.5 h-3.5 text-emerald-600" />
+            <span>{isBN ? 'দৈনিক ক্লোজিং শিট' : 'Daily Day Sheet'}</span>
+          </button>
+          <button
             onClick={onOpenCreateInvoice}
             className="px-3 py-1.5 bg-blue-50 hover:bg-blue-100 text-blue-700 rounded-lg font-bold flex items-center gap-1.5 transition-colors cursor-pointer"
           >
@@ -441,6 +536,15 @@ export const DailySalesRevenueChart: React.FC<DailySalesRevenueChartProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Daily Full Work & Day Closing Modal */}
+      <DailyWorkSummaryModal
+        isOpen={isDailyWorkModalOpen}
+        onClose={() => setIsDailyWorkModalOpen(false)}
+        initialDate={selectedModalDate}
+        onNavigate={onNavigate}
+        onOpenCreateInvoice={onOpenCreateInvoice}
+      />
     </motion.div>
   );
 };

@@ -317,17 +317,17 @@ export const SearchModal: React.FC<SearchModalProps> = ({
 
         // Text query
         if (!text) return true;
-        const matchesNumber = inv.invoiceNumber.toLowerCase().includes(text);
-        const matchesCustomer = inv.customerName.toLowerCase().includes(text);
-        const matchesPhone = inv.customerPhone?.toLowerCase().includes(text);
-        const matchesSalesperson = inv.salesperson?.toLowerCase().includes(text);
+        const matchesNumber = inv.invoiceNumber ? inv.invoiceNumber.toLowerCase().includes(text) : false;
+        const matchesCustomer = inv.customerName ? inv.customerName.toLowerCase().includes(text) : false;
+        const matchesPhone = inv.customerPhone ? inv.customerPhone.toLowerCase().includes(text) : false;
+        const matchesSalesperson = inv.salesperson ? inv.salesperson.toLowerCase().includes(text) : false;
         const matchesItems = inv.items?.some(
           it =>
-            it.productName.toLowerCase().includes(text) ||
-            it.sku.toLowerCase().includes(text) ||
-            (it.imei1 && it.imei1.toLowerCase().includes(text))
+            (it.productName ? it.productName.toLowerCase().includes(text) : false) ||
+            (it.sku ? it.sku.toLowerCase().includes(text) : false) ||
+            (it.imei1 ? it.imei1.toLowerCase().includes(text) : false)
         );
-        const matchesNotes = inv.notes?.toLowerCase().includes(text);
+        const matchesNotes = inv.notes ? inv.notes.toLowerCase().includes(text) : false;
 
         return matchesNumber || matchesCustomer || matchesPhone || matchesSalesperson || matchesItems || matchesNotes;
       });
@@ -345,21 +345,21 @@ export const SearchModal: React.FC<SearchModalProps> = ({
         if (effectiveStatus === 'due' && pur.paymentStatus !== 'Unpaid' && pur.paymentStatus !== 'Partial') return false;
 
         if (!text) return true;
-        const matchesNumber = pur.purchaseNumber.toLowerCase().includes(text);
-        const matchesSupplier = pur.supplierName.toLowerCase().includes(text);
-        const matchesPhone = pur.supplierPhone?.toLowerCase().includes(text);
+        const matchesNumber = pur.purchaseNumber ? pur.purchaseNumber.toLowerCase().includes(text) : false;
+        const matchesSupplier = pur.supplierName ? pur.supplierName.toLowerCase().includes(text) : false;
+        const matchesPhone = pur.supplierPhone ? pur.supplierPhone.toLowerCase().includes(text) : false;
         const matchesItems = pur.items?.some(
           it =>
-            it.productName.toLowerCase().includes(text) ||
-            it.sku.toLowerCase().includes(text) ||
+            (it.productName ? it.productName.toLowerCase().includes(text) : false) ||
+            (it.sku ? it.sku.toLowerCase().includes(text) : false) ||
             it.imeis?.some(
               im =>
-                im.imei1.toLowerCase().includes(text) ||
-                (im.imei2 && im.imei2.toLowerCase().includes(text)) ||
-                (im.serialNumber && im.serialNumber.toLowerCase().includes(text))
+                (im.imei1 ? im.imei1.toLowerCase().includes(text) : false) ||
+                (im.imei2 ? im.imei2.toLowerCase().includes(text) : false) ||
+                (im.serialNumber ? im.serialNumber.toLowerCase().includes(text) : false)
             )
         );
-        const matchesNotes = pur.notes?.toLowerCase().includes(text);
+        const matchesNotes = pur.notes ? pur.notes.toLowerCase().includes(text) : false;
 
         return matchesNumber || matchesSupplier || matchesPhone || matchesItems || matchesNotes;
       });

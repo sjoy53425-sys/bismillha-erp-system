@@ -3,42 +3,101 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, Suspense, lazy } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { Sidebar } from './components/layout/Sidebar';
 import { Header } from './components/layout/Header';
 import { SearchModal } from './components/layout/SearchModal';
-import { DashboardView } from './components/dashboard/DashboardView';
-import { InvoiceList } from './components/sales/InvoiceList';
 import { CreateInvoiceModal } from './components/sales/CreateInvoiceModal';
 import { InvoiceDetailPrintModal } from './components/sales/InvoiceDetailPrintModal';
-import { CustomerList } from './components/sales/CustomerList';
 import { CreateCustomerModal } from './components/sales/CreateCustomerModal';
-import { CustomerReceivablesView } from './components/sales/CustomerReceivablesView';
-import { ProductList } from './components/inventory/ProductList';
-import { CategoryListView } from './components/inventory/CategoryListView';
 import { CreateProductModal } from './components/inventory/CreateProductModal';
-import { ImeiTrackingView } from './components/inventory/ImeiTrackingView';
-import { PurchaseList } from './components/purchase/PurchaseList';
-import { CreatePurchaseModal } from './components/purchase/CreatePurchaseModal';
-import { CreateVendorModal } from './components/purchase/CreateVendorModal';
-import { SupplierPayablesView } from './components/purchases/SupplierPayablesView';
-import { AccountingView } from './components/accounting/AccountingView';
+import { CreatePurchaseModal } from './components/purchases/CreatePurchaseModal';
+import { CreateVendorModal } from './components/purchases/CreateVendorModal';
 import { AddExpenseModal } from './components/accounting/AddExpenseModal';
 import { CreateAccountModal } from './components/accounting/CreateAccountModal';
-import { CrmView } from './components/crm/CrmView';
-import { ReportsView } from './components/reports/ReportsView';
-import { CompanySettingsView } from './components/settings/CompanySettingsView';
-import { UserManagementView } from './components/settings/UserManagementView';
-import { BackupRestoreView } from './components/settings/BackupRestoreView';
+import { SmsGatewaySettingsModal } from './components/settings/SmsGatewaySettingsModal';
 import { LanguageProvider } from './context/LanguageContext';
 import { ToastProvider } from './context/ToastContext';
+import { AuthProvider, useAuth } from './context/AuthContext';
 import { SessionSecurityProvider } from './context/SessionSecurityContext';
 import { InactivityWarningModal } from './components/layout/InactivityWarningModal';
 import { LockScreenModal } from './components/layout/LockScreenModal';
+import { LoginInterface } from './components/auth/LoginInterface';
+import { LoginCredentialsModal } from './components/auth/LoginCredentialsModal';
 import { ERPStore } from './db/dataStore';
+import { FirestoreSync } from './services/firestoreSyncService';
 
-export default function App() {
+// Lazy-loaded views for optimal chunking, code-splitting & performance
+const DashboardView = lazy(() =>
+  import('./components/dashboard/DashboardView').then(m => ({ default: m.DashboardView }))
+);
+const InvoiceList = lazy(() =>
+  import('./components/sales/InvoiceList').then(m => ({ default: m.InvoiceList }))
+);
+const CustomerList = lazy(() =>
+  import('./components/sales/CustomerList').then(m => ({ default: m.CustomerList }))
+);
+const CustomerReceivablesView = lazy(() =>
+  import('./components/sales/CustomerReceivablesView').then(m => ({ default: m.CustomerReceivablesView }))
+);
+const ProductList = lazy(() =>
+  import('./components/inventory/ProductList').then(m => ({ default: m.ProductList }))
+);
+const LowStockAlertCenter = lazy(() =>
+  import('./components/inventory/LowStockAlertCenter').then(m => ({ default: m.LowStockAlertCenter }))
+);
+const CategoryListView = lazy(() =>
+  import('./components/inventory/CategoryListView').then(m => ({ default: m.CategoryListView }))
+);
+const ImeiTrackingView = lazy(() =>
+  import('./components/inventory/ImeiTrackingView').then(m => ({ default: m.ImeiTrackingView }))
+);
+const PurchaseList = lazy(() =>
+  import('./components/purchases/PurchaseList').then(m => ({ default: m.PurchaseList }))
+);
+const SupplierPayablesView = lazy(() =>
+  import('./components/purchases/SupplierPayablesView').then(m => ({ default: m.SupplierPayablesView }))
+);
+const AccountingView = lazy(() =>
+  import('./components/accounting/AccountingView').then(m => ({ default: m.AccountingView }))
+);
+const CrmView = lazy(() =>
+  import('./components/crm/CrmView').then(m => ({ default: m.CrmView }))
+);
+const ReportsView = lazy(() =>
+  import('./components/reports/ReportsView').then(m => ({ default: m.ReportsView }))
+);
+const CompanySettingsView = lazy(() =>
+  import('./components/settings/CompanySettingsView').then(m => ({ default: m.CompanySettingsView }))
+);
+const UserManagementView = lazy(() =>
+  import('./components/settings/UserManagementView').then(m => ({ default: m.UserManagementView }))
+);
+const BackupRestoreView = lazy(() =>
+  import('./components/settings/BackupRestoreView').then(m => ({ default: m.BackupRestoreView }))
+);
+const InstallmentSalesView = lazy(() =>
+  import('./components/installments/InstallmentSalesView').then(m => ({ default: m.InstallmentSalesView }))
+);
+const ServiceWarrantyView = lazy(() =>
+  import('./components/service/ServiceWarrantyView').then(m => ({ default: m.ServiceWarrantyView }))
+);
+const WarehouseTransferView = lazy(() =>
+  import('./components/warehouse/WarehouseTransferView').then(m => ({ default: m.WarehouseTransferView }))
+);
+
+const ViewLoadingFallback: React.FC = () => (
+  <div className="flex flex-col items-center justify-center min-h-[360px] w-full py-16 space-y-4">
+    <div className="w-10 h-10 border-3 border-blue-600/20 border-t-blue-600 rounded-full animate-spin" />
+    <p className="text-xs font-semibold text-slate-500 tracking-wide uppercase">
+      Loading module...
+    </p>
+  </div>
+);
+
+function MainERPLayout() {
+  const { isAuthenticated, showCredentialsModal, setShowCredentialsModal } = useAuth();
   const [currentRoute, setCurrentRoute] = useState<string>('dashboard');
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [isMobileOpen, setIsMobileOpen] = useState(false);
@@ -46,7 +105,13 @@ export default function App() {
   // Modals state
   const [isSearchOpen, setIsSearchOpen] = useState(false);
   const [isCreateInvoiceOpen, setIsCreateInvoiceOpen] = useState(false);
+  const [createInvoiceMode, setCreateInvoiceMode] = useState<'cash' | 'due' | 'collection'>('cash');
   const [isCreateCustomerOpen, setIsCreateCustomerOpen] = useState(false);
+
+  const handleOpenCreateInvoice = (mode: 'cash' | 'due' | 'collection' = 'cash') => {
+    setCreateInvoiceMode(mode);
+    setIsCreateInvoiceOpen(true);
+  };
   const [isCreateVendorOpen, setIsCreateVendorOpen] = useState(false);
   const [isCreateProductOpen, setIsCreateProductOpen] = useState(false);
   const [isCreatePurchaseOpen, setIsCreatePurchaseOpen] = useState(false);
@@ -59,6 +124,9 @@ export default function App() {
 
   // Automated Scheduled Background Tasks (Low Stock Alerts & Auto-Backups)
   useEffect(() => {
+    // Initialize Firestore realtime multi-terminal sync
+    FirestoreSync.initialize();
+
     // Run initial scan on startup
     ERPStore.checkAndTriggerAllLowStockAlerts();
     ERPStore.checkAndRunScheduledBackup();
@@ -71,7 +139,6 @@ export default function App() {
       });
       localStorage.setItem('logo_updated_to_be_monogram_v2', 'true');
     }
-
 
     const applyTheme = () => {
       const settings = ERPStore.getSettings();
@@ -95,6 +162,10 @@ export default function App() {
     };
   }, []);
 
+  if (!isAuthenticated) {
+    return <LoginInterface />;
+  }
+
   // Handle invoice selection for printing / detailed view
   const handleSelectInvoice = (invoiceId: string) => {
     setSelectedInvoiceId(invoiceId);
@@ -108,6 +179,15 @@ export default function App() {
         return 'Dashboard Overview';
       case 'sales-invoice':
         return 'Sales Invoices';
+      case 'installments':
+        return 'Hire Purchase & EMI Installment Plans';
+      case 'service':
+      case 'service-tickets':
+        return 'Warranty Claims & Repair Services';
+      case 'inv-warehouses':
+        return 'Warehouses & Stock Transfers';
+      case 'sms-gateway':
+        return 'SMS & WhatsApp Gateway Configuration';
       case 'sales-quotation':
         return 'Quotations & Estimates';
       case 'sales-return':
@@ -167,7 +247,7 @@ export default function App() {
         return (
           <DashboardView
             onNavigate={setCurrentRoute}
-            onOpenCreateInvoice={() => setIsCreateInvoiceOpen(true)}
+            onOpenCreateInvoice={handleOpenCreateInvoice}
             onOpenCreateCustomer={() => setIsCreateCustomerOpen(true)}
             onOpenCreateVendor={() => setIsCreateVendorOpen(true)}
             onOpenCreateProduct={() => setIsCreateProductOpen(true)}
@@ -182,8 +262,26 @@ export default function App() {
       case 'sales-statement':
         return (
           <InvoiceList
-            onOpenCreateInvoice={() => setIsCreateInvoiceOpen(true)}
+            onOpenCreateInvoice={handleOpenCreateInvoice}
             onSelectInvoice={handleSelectInvoice}
+          />
+        );
+
+      case 'installments':
+        return <InstallmentSalesView />;
+
+      case 'service':
+      case 'service-tickets':
+        return <ServiceWarrantyView />;
+
+      case 'inv-warehouses':
+        return <WarehouseTransferView />;
+
+      case 'sms-gateway':
+        return (
+          <SmsGatewaySettingsModal
+            isOpen={true}
+            onClose={() => setCurrentRoute('set-company')}
           />
         );
 
@@ -231,9 +329,9 @@ export default function App() {
 
       case 'inv-low-stock':
         return (
-          <ProductList
+          <LowStockAlertCenter
             onOpenCreateProduct={() => setIsCreateProductOpen(true)}
-            filterLowStockOnly={true}
+            onOpenCreatePurchase={() => setIsCreatePurchaseOpen(true)}
           />
         );
 
@@ -260,6 +358,12 @@ export default function App() {
           />
         );
 
+      case 'rep-daily':
+      case 'daily-report':
+      case 'rep-monthly':
+      case 'monthly-report':
+      case 'rep-yearly':
+      case 'yearly-report':
       case 'rep-sales':
       case 'rep-purchase':
       case 'rep-pnl':
@@ -271,7 +375,7 @@ export default function App() {
 
       case 'set-roles':
       case 'user-management':
-        return <UserManagementView />;
+        return <UserManagementView initialTab={currentRoute === 'set-roles' ? 'roles' : 'users'} />;
 
       case 'set-company':
       case 'subscription':
@@ -285,7 +389,7 @@ export default function App() {
         return (
           <DashboardView
             onNavigate={setCurrentRoute}
-            onOpenCreateInvoice={() => setIsCreateInvoiceOpen(true)}
+            onOpenCreateInvoice={handleOpenCreateInvoice}
             onOpenCreateCustomer={() => setIsCreateCustomerOpen(true)}
             onOpenCreateVendor={() => setIsCreateVendorOpen(true)}
             onOpenCreateProduct={() => setIsCreateProductOpen(true)}
@@ -297,10 +401,7 @@ export default function App() {
   };
 
   return (
-    <LanguageProvider>
-      <ToastProvider onNavigate={setCurrentRoute}>
-        <SessionSecurityProvider>
-          <div className="min-h-screen bg-slate-100/70 text-slate-900 font-sans flex antialiased">
+    <div className="min-h-screen bg-slate-100/70 text-slate-900 font-sans flex antialiased">
             {/* Navigation Sidebar */}
             <Sidebar
               currentRoute={currentRoute}
@@ -337,7 +438,9 @@ export default function App() {
                     transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
                     className="w-full"
                   >
-                    {renderContent()}
+                    <Suspense fallback={<ViewLoadingFallback />}>
+                      {renderContent()}
+                    </Suspense>
                   </motion.div>
                 </AnimatePresence>
               </main>
@@ -353,6 +456,7 @@ export default function App() {
 
             <CreateInvoiceModal
               isOpen={isCreateInvoiceOpen}
+              initialMode={createInvoiceMode}
               onClose={() => setIsCreateInvoiceOpen(false)}
               onInvoiceCreated={(newId) => {
                 if (newId) {
@@ -419,11 +523,28 @@ export default function App() {
               }}
             />
 
+            {/* Global Login Credentials Vault Modal */}
+            <LoginCredentialsModal
+              isOpen={showCredentialsModal}
+              onClose={() => setShowCredentialsModal(false)}
+            />
+
             {/* Session Inactivity & Auto-Lock Modals */}
             <InactivityWarningModal />
             <LockScreenModal />
           </div>
-        </SessionSecurityProvider>
+  );
+}
+
+export default function App() {
+  return (
+    <LanguageProvider>
+      <ToastProvider>
+        <AuthProvider>
+          <SessionSecurityProvider>
+            <MainERPLayout />
+          </SessionSecurityProvider>
+        </AuthProvider>
       </ToastProvider>
     </LanguageProvider>
   );

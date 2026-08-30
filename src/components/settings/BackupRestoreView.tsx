@@ -45,6 +45,8 @@ import {
 } from '../../types';
 import { useLanguage } from '../../context/LanguageContext';
 import { CloudSyncService, decryptDatabasePayload } from '../../utils/cloudSyncService';
+import { ResetDatabaseModal } from '../common/ResetDatabaseModal';
+import { FirestoreSync } from '../../services/firestoreSyncService';
 
 export const BackupRestoreView: React.FC = () => {
   const { language } = useLanguage();
@@ -52,6 +54,62 @@ export const BackupRestoreView: React.FC = () => {
 
   // Active Main Tab: 'local' | 'cloud'
   const [activeTab, setActiveTab] = useState<'local' | 'cloud'>('cloud');
+  const [showResetDbModal, setShowResetDbModal] = useState(false);
+  const [showHardResetModal, setShowHardResetModal] = useState(false);
+  const [hardResetConfirmText, setHardResetConfirmText] = useState('');
+  const [isHardResetting, setIsHardResetting] = useState(false);
+
+  const handleHardReset = async () => {
+    if (hardResetConfirmText !== 'HARD RESET') return;
+    setIsHardResetting(true);
+    try {
+      const res = await FirestoreSync.hardResetFirestore();
+      if (res.success) {
+        setSnapshots(ERPStore.getBackupSnapshots());
+        setCloudConfig(ERPStore.getCloudSyncConfig());
+        setSuccessNotice(isBN ? 'হার্ড রিসেট সফল হয়েছে। সমস্ত ফায়ারস্টোর কালেকশন ও লোকাল ডেটা মুছে ফেলা হয়েছে।' : res.message);
+        setShowHardResetModal(false);
+        setHardResetConfirmText('');
+        setTimeout(() => setSuccessNotice(null), 5000);
+      } else {
+        setErrorNotice(res.message);
+        setTimeout(() => setErrorNotice(null), 5000);
+      }
+    } catch (e: any) {
+      setErrorNotice(e?.message || 'Hard reset failed');
+      setTimeout(() => setErrorNotice(null), 5000);
+    } finally {
+      setIsHardResetting(false);
+    }
+  };
+
+  const [isBackingUpFirestore, setIsBackingUpFirestore] = useState(false);
+  const [isRestoringFile, setIsRestoringFile] = useState(false);
+
+  const handleBackupFirestoreJSON = async () => {
+    setIsBackingUpFirestore(true);
+    try {
+      const res = await FirestoreSync.backupFirestoreToJSON(customLabel.trim() || undefined);
+      if (res.success) {
+        setSnapshots(ERPStore.getBackupSnapshots());
+        setCustomLabel('');
+        setSuccessNotice(
+          isBN
+            ? 'লাইভ ফায়ারস্টোর ডেটা সফলভাবে ব্যাকআপ হয়ে ফাইল ডাউনলোড হয়েছে ও ব্রাউজার স্টোরেজে সংরক্ষিত হয়েছে!'
+            : 'Live Firestore data successfully backed up to JSON file and browser storage snapshot!'
+        );
+        setTimeout(() => setSuccessNotice(null), 5000);
+      } else {
+        setErrorNotice(res.message);
+        setTimeout(() => setErrorNotice(null), 5000);
+      }
+    } catch (e: any) {
+      setErrorNotice(e?.message || 'Firestore backup failed');
+      setTimeout(() => setErrorNotice(null), 5000);
+    } finally {
+      setIsBackingUpFirestore(false);
+    }
+  };
 
   // System Backup Credentials state
   const [systemCredentials, setSystemCredentials] = useState<SystemBackupCredentials | undefined>(() =>
@@ -506,36 +564,43 @@ IMPORTANT SECURITY NOTICE:
     reader.readAsText(file);
   };
 
-  const handleApplyFileRestore = () => {
+  const handleApplyFileRestore = async () => {
     if (!fileContent) return;
 
     if (
       !window.confirm(
         isBN
-          ? 'এই ব্যাকআপ ফাইলটি রিস্টোর করলে বর্তমান ডেটাবেজ আপডেট হবে। আপনি কি নিশ্চিত?'
-          : 'Restoring this backup file will update the live ERP database. Proceed?'
+          ? 'এই ব্যাকআপ ফাইলটি রিস্টোর করলে লাইভ ফায়ারস্টোর ও লোকাল ডেটাবেজ আপডেট হবে। আপনি কি নিশ্চিত?'
+          : 'Restoring this backup file will update the live Firestore database and local store. Proceed?'
       )
     ) {
       return;
     }
 
-    const res = ERPStore.importDatabaseJSON(fileContent);
-    if (res.success) {
-      setSuccessNotice(
-        isBN
-          ? `ফাইল থেকে সফলভাবে রিস্টোর হয়েছে (${res.counts.products} পণ্য, ${res.counts.sales} বিক্রয় বিল)।`
-          : `Successfully imported & restored from backup file (${res.counts.products} products, ${res.counts.sales} sales).`
-      );
-      setSelectedFile(null);
-      setFileContent(null);
-      setParsedPreview(null);
-    } else {
-      setErrorNotice(res.error || 'Failed to restore file');
+    setIsRestoringFile(true);
+    try {
+      const res = await FirestoreSync.restoreFirestoreFromJSON(fileContent);
+      if (res.success) {
+        setSnapshots(ERPStore.getBackupSnapshots());
+        setSuccessNotice(
+          isBN
+            ? `ফাইল থেকে সফলভাবে ফায়ারস্টোর ও ডেটাবেজ রিস্টোর হয়েছে (${res.counts?.products || 0} পণ্য, ${res.counts?.sales || res.counts?.saleInvoices || 0} বিক্রয় বিল)।`
+            : `Successfully restored Firestore & local database from backup file (${res.counts?.products || 0} products, ${res.counts?.sales || res.counts?.saleInvoices || 0} sales).`
+        );
+        setSelectedFile(null);
+        setFileContent(null);
+        setParsedPreview(null);
+        setTimeout(() => setSuccessNotice(null), 5000);
+      } else {
+        setErrorNotice(res.message || 'Failed to restore file');
+        setTimeout(() => setErrorNotice(null), 5000);
+      }
+    } catch (e: any) {
+      setErrorNotice(e?.message || 'Restore failed');
+      setTimeout(() => setErrorNotice(null), 5000);
+    } finally {
+      setIsRestoringFile(false);
     }
-    setTimeout(() => {
-      setSuccessNotice(null);
-      setErrorNotice(null);
-    }, 5000);
   };
 
   const formatBytes = (bytes: number) => {
@@ -1442,9 +1507,7 @@ IMPORTANT SECURITY NOTICE:
                                       cloudConfig.encryptionPassword || 'temp'
                                     ).catch(() => null);
                                     // If password wasn't right for full decrypt, download the raw enc file
-                                    const rawObjects = JSON.parse(
-                                      localStorage.getItem('bismillah_remote_cloud_bucket_store') || '[]'
-                                    );
+                                    const rawObjects = CloudSyncService.getRawBucketObjects();
                                     const found = rawObjects.find((o: any) => o.payload?.metadata?.snapshotId === snap.id);
                                     if (found) {
                                       CloudSyncService.downloadEncryptedFile(
@@ -1756,6 +1819,37 @@ IMPORTANT SECURITY NOTICE:
               </div>
 
               <div className="space-y-4 text-xs">
+                {/* Immediate Live Firestore Backup to JSON */}
+                <div className="p-3.5 bg-blue-50/70 rounded-xl border border-blue-200 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <p className="font-bold text-blue-900 flex items-center gap-1.5">
+                      <Cloud className="w-3.5 h-3.5 text-blue-600" />
+                      {isBN ? 'তাৎক্ষণিক লাইভ ফায়ারস্টোর ব্যাকআপ (.json)' : 'Immediate Live Firestore JSON Backup'}
+                    </p>
+                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-blue-100 text-blue-800">
+                      Cloud & Local
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-blue-700">
+                    {isBN
+                      ? 'সমস্ত লাইভ ফায়ারস্টোর কালেকশন থেকে ডেটা ফেচ করে ব্রাউজার স্টোরেজে স্ন্যাপশট হিসেবে সংরক্ষণ করুন এবং .json ফাইল হিসেবে ডাউনলোড করুন।'
+                      : 'Fetch all live Firestore collections, save a point-in-time snapshot to browser local storage, and download as a JSON backup file.'}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={handleBackupFirestoreJSON}
+                    disabled={isBackingUpFirestore}
+                    className="w-full py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg font-bold shadow-2xs flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer transition-colors text-xs"
+                  >
+                    <Download className={`w-4 h-4 ${isBackingUpFirestore ? 'animate-bounce' : ''}`} />
+                    <span>
+                      {isBackingUpFirestore
+                        ? (isBN ? 'ব্যাকআপ হচ্ছে...' : 'Backing up Firestore...')
+                        : (isBN ? 'ফায়ারস্টোর ব্যাকআপ ডাউনলোড করুন' : 'Backup Live Firestore to JSON')}
+                    </span>
+                  </button>
+                </div>
+
                 {/* Create manual snapshot */}
                 <div className="p-3.5 bg-slate-50 rounded-xl border border-slate-200 space-y-2">
                   <p className="font-bold text-slate-800">
@@ -1814,9 +1908,15 @@ IMPORTANT SECURITY NOTICE:
                       <button
                         type="button"
                         onClick={handleApplyFileRestore}
-                        className="mt-2 w-full py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-md font-bold text-xs shadow-xs cursor-pointer"
+                        disabled={isRestoringFile}
+                        className="mt-2 w-full py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-md font-bold text-xs shadow-xs cursor-pointer flex items-center justify-center gap-2 disabled:opacity-50"
                       >
-                        {isBN ? 'এই ফাইল দিয়ে ডেটাবেজ রিস্টোর করুন' : 'Apply & Restore Database from File'}
+                        {isRestoringFile && <RefreshCw className="w-3.5 h-3.5 animate-spin" />}
+                        <span>
+                          {isRestoringFile
+                            ? (isBN ? 'রিস্টোর হচ্ছে...' : 'Restoring Collections...')
+                            : (isBN ? 'এই ফাইল দিয়ে ডেটাবেজ ও ফায়ারস্টোর রিস্টোর করুন' : 'Apply & Restore Firestore & Database from File')}
+                        </span>
                       </button>
                     </div>
                   )}
@@ -1950,6 +2050,150 @@ IMPORTANT SECURITY NOTICE:
           </div>
         </div>
       )}
+
+      {/* ===================== FACTORY RESET / SAMPLE SEED RESET CARD ===================== */}
+      <div className="bg-white rounded-2xl p-5 border border-rose-200/80 shadow-xs space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-100 text-rose-600">
+              <RotateCcw className="w-5 h-5" />
+            </div>
+            <div>
+              <h3 className="text-sm font-bold text-slate-800">
+                {isBN ? 'ফ্যাক্টরি রিসেট ও নমুনা ডেটাবেস (Factory Reset & Sample Seed)' : 'Factory Reset & Sample Database Seed'}
+              </h3>
+              <p className="text-xs text-slate-500">
+                {isBN
+                  ? 'টেস্টিং ডেটা মুছে ফেলে প্রাথমিক ইলেকট্রনিক্স ও অ্যাপ্লায়েন্সেস ডেমো ডেটায় ফিরে যান।'
+                  : 'Restore factory starter products, demo customer accounts, clean invoices, and default ledger.'}
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setShowResetDbModal(true)}
+            className="px-4 py-2.5 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-xl text-xs font-bold flex items-center gap-2 cursor-pointer transition-colors shrink-0"
+          >
+            <RotateCcw className="w-4 h-4 text-rose-600" />
+            <span>{isBN ? 'নমুনা ডেটাবেস রিসেট করুন' : 'Reset Sample Database'}</span>
+          </button>
+        </div>
+      </div>
+
+      {/* ===================== HARD RESET / WIPE FIRESTORE & LOCAL ===================== */}
+      <div className="bg-white rounded-2xl p-5 border border-red-300 shadow-xs space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="p-2.5 rounded-xl bg-red-100 border border-red-200 text-red-700">
+              <ShieldAlert className="w-5 h-5" />
+            </div>
+            <div>
+              <h3 className="text-sm font-bold text-red-900">
+                {isBN ? 'হার্ড রিসেট ও সমস্ত ডেটা মুছে ফেলা (Hard Reset & Wipe All Collections)' : 'Hard Reset & Wipe All Firestore Collections'}
+              </h3>
+              <p className="text-xs text-red-600 font-medium">
+                {isBN
+                  ? 'স্থায়ীভাবে সমস্ত ফায়ারস্টোর কালেকশন এবং লোকাল ডেটা মুছে ফেলে শূন্য থেকে ব্যবসা শুরু করুন।'
+                  : 'Permanently wipe all Firestore collections, products, invoices, customers, and local records for a completely fresh business start.'}
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              setHardResetConfirmText('');
+              setShowHardResetModal(true);
+            }}
+            className="px-4 py-2.5 bg-red-600 hover:bg-red-700 text-white rounded-xl text-xs font-bold flex items-center gap-2 cursor-pointer transition-colors shadow-xs shrink-0"
+          >
+            <Trash2 className="w-4 h-4" />
+            <span>{isBN ? 'হার্ড রিসেট (সব মুছে ফেলুন)' : 'Execute Hard Reset'}</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Hard Reset Confirmation Modal */}
+      {showHardResetModal && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl border border-red-200 space-y-5 animate-in fade-in zoom-in-95 duration-200">
+            <div className="flex items-center gap-3">
+              <div className="p-3 bg-red-100 text-red-700 rounded-2xl">
+                <ShieldAlert className="w-6 h-6" />
+              </div>
+              <div>
+                <h3 className="text-lg font-extrabold text-red-900">
+                  {isBN ? 'হার্ড রিসেট নিশ্চিতকরণ' : 'Hard Reset Confirmation'}
+                </h3>
+                <p className="text-xs text-red-600 font-medium">
+                  {isBN ? 'এই কাজটি অপরিবর্তনীয়।' : 'This action is irreversible and destructive.'}
+                </p>
+              </div>
+            </div>
+
+            <div className="bg-red-50 border border-red-200 rounded-2xl p-4 text-xs text-red-800 space-y-2">
+              <p className="font-bold">
+                {isBN
+                  ? 'সতর্কতা: এটি আপনার ফায়ারস্টোর ক্লাউড ডেটাবেসের সমস্ত কালেকশন (প্রোডাক্ট, কাস্টমার, ইনভয়েস, অ্যাকাউন্টস, কিস্তি ইত্যাদি) এবং লোকাল স্টোরেজ স্থায়ীভাবে মুছে ফেলবে।'
+                  : 'Warning: This will permanently wipe all collections in your Firestore database (products, invoices, customers, accounts, installments, etc.) and local storage.'}
+              </p>
+              <p className="text-[11px] text-red-700">
+                {isBN
+                  ? 'ব্যবসা আজ নতুন করে শুরু করার জন্য এটি ব্যবহার করা হয়।'
+                  : 'Use this only when you want a completely empty slate to start your business from day one.'}
+              </p>
+            </div>
+
+            <div className="space-y-2">
+              <label className="text-xs font-bold text-slate-700 block">
+                {isBN
+                  ? 'নিশ্চিত করতে বক্সে "HARD RESET" লিখুন:'
+                  : 'Type "HARD RESET" below to confirm:'}
+              </label>
+              <input
+                type="text"
+                value={hardResetConfirmText}
+                onChange={e => setHardResetConfirmText(e.target.value)}
+                placeholder="HARD RESET"
+                className="w-full px-4 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-sm font-mono font-bold text-slate-900 focus:outline-hidden focus:ring-2 focus:ring-red-500"
+              />
+            </div>
+
+            <div className="flex items-center justify-end gap-3 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setShowHardResetModal(false)}
+                disabled={isHardResetting}
+                className="px-4 py-2 text-xs font-bold text-slate-600 hover:bg-slate-100 rounded-xl transition-colors cursor-pointer"
+              >
+                {isBN ? 'বাতিল' : 'Cancel'}
+              </button>
+              <button
+                type="button"
+                onClick={handleHardReset}
+                disabled={hardResetConfirmText !== 'HARD RESET' || isHardResetting}
+                className="px-5 py-2.5 bg-red-600 hover:bg-red-700 text-white rounded-xl text-xs font-bold shadow-md flex items-center gap-2 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                {isHardResetting && <RefreshCw className="w-4 h-4 animate-spin" />}
+                <span>{isBN ? 'সব মুছে ফেলুন (Wipe All)' : 'Wipe All & Reset'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Reset Sample Database Modal */}
+      <ResetDatabaseModal
+        isOpen={showResetDbModal}
+        onClose={() => setShowResetDbModal(false)}
+        onSuccess={() => {
+          setSnapshots(ERPStore.getBackupSnapshots());
+          setCloudConfig(ERPStore.getCloudSyncConfig());
+          setSuccessNotice(isBN ? 'নমুনা ডেটাবেস সফলভাবে রিস্টোর হয়েছে।' : 'Sample database successfully restored.');
+          setTimeout(() => setSuccessNotice(null), 4000);
+        }}
+      />
     </div>
   );
 };

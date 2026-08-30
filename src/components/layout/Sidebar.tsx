@@ -26,7 +26,10 @@ import {
   FileText,
   UserCheck,
   TrendingUp,
-  AlertCircle
+  AlertCircle,
+  Wrench,
+  Building2,
+  MessageSquare
 } from 'lucide-react';
 
 const AestheticBLogo: React.FC<{ className?: string }> = ({ className = "w-10 h-10" }) => (
@@ -135,8 +138,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   useEffect(() => {
     const updateStats = () => {
-      const analytics = ERPStore.getInventoryAnalytics();
-      setLowStockCount(analytics.lowStockCount);
+      setLowStockCount(ERPStore.getLowStockCount());
       setSettings(ERPStore.getSettings());
     };
 
@@ -182,12 +184,21 @@ export const Sidebar: React.FC<SidebarProps> = ({
           icon: <CreditCard className="w-5 h-5" />,
           children: [
             { id: 'sales-invoice', label: isBN ? 'ইনভয়েস তালিকা' : 'Invoice', route: 'sales-invoice' },
+            { id: 'installments', label: isBN ? 'কিস্তি ও ইএমআই বিক্রয়' : 'EMI & Hire Purchase', route: 'installments' },
             { id: 'sales-payment-rcvd', label: isBN ? 'পাওনা ও কিস্তি আদায় (Receivable)' : 'Receivables & Installments', route: 'sales-payment-rcvd' },
             { id: 'sales-customer', label: isBN ? 'গ্রাহক তালিকা' : 'Customer', route: 'sales-customer' },
             { id: 'sales-statement', label: isBN ? 'গ্রাহক লেজার' : 'Customer Statement', route: 'sales-statement' },
             { id: 'sales-return', label: isBN ? 'বিক্রয় ফেরত' : 'Invoice Return', route: 'sales-return' },
             { id: 'sales-quotation', label: isBN ? 'কোটেশন' : 'Quotation', route: 'sales-quotation' },
             { id: 'sales-report', label: isBN ? 'বিক্রয় রিপোর্ট' : 'Sales Report', route: 'sales-report' }
+          ]
+        },
+        {
+          id: 'service',
+          label: isBN ? 'ওয়ারেন্টি ও সার্ভিসিং' : 'Warranty & Service',
+          icon: <Wrench className="w-5 h-5" />,
+          children: [
+            { id: 'service-tickets', label: isBN ? 'সার্ভিস ও মেরামত ট্র্যাকিং' : 'Service Jobs & Claims', route: 'service' }
           ]
         },
         {
@@ -236,6 +247,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           locked: false,
           children: [
             { id: 'inv-stock', label: isBN ? 'স্টক তালিকা' : 'Stock List', route: 'inv-stock' },
+            { id: 'inv-warehouses', label: isBN ? 'ওয়্যারহাউজ ও ট্রান্সফার' : 'Warehouses & Stock Transfer', route: 'inv-warehouses' },
             { id: 'inv-imei', label: isBN ? 'আইএমইআই ট্র্যাকিং' : 'IMEI / Serial Tracking', route: 'inv-imei' },
             { id: 'inv-low-stock', label: isBN ? 'কম স্টক অ্যালার্ট' : 'Low Stock Alert', route: 'inv-low-stock' },
             { id: 'inv-adjustment', label: isBN ? 'স্টক অ্যাডজাস্টমেন্ট' : 'Stock Adjustment', route: 'inv-adjustment' }
@@ -256,6 +268,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
           label: isBN ? 'রিপোর্টস' : 'Reports',
           icon: <PieChart className="w-5 h-5" />,
           children: [
+            { id: 'rep-daily', label: isBN ? 'দৈনিক অডিট রিপোর্ট' : 'Daily Report', route: 'rep-daily' },
+            { id: 'rep-monthly', label: isBN ? 'মাসিক রিপোর্ট' : 'Monthly Report', route: 'rep-monthly' },
+            { id: 'rep-yearly', label: isBN ? 'বার্ষিক রিপোর্ট' : 'Yearly Report', route: 'rep-yearly' },
             { id: 'rep-sales', label: isBN ? 'বিক্রয় রিপোর্ট' : 'Sales Report', route: 'rep-sales' },
             { id: 'rep-purchase', label: isBN ? 'ক্রয় রিপোর্ট' : 'Purchase Report', route: 'rep-purchase' },
             { id: 'rep-pnl', label: isBN ? 'লাভ-ক্ষতি (P&L)' : 'Profit & Loss', route: 'rep-pnl' },
@@ -288,6 +303,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           icon: <Settings className="w-5 h-5" />,
           children: [
             { id: 'set-company', label: isBN ? 'প্রতিষ্ঠানের তথ্য' : 'Company Settings', route: 'set-company' },
+            { id: 'sms-gateway', label: isBN ? 'এসএমএস ও হোয়াটসঅ্যাপ গেটওয়ে' : 'SMS & WhatsApp Gateway', route: 'sms-gateway' },
             { id: 'set-roles', label: isBN ? 'ইউজার ও পারমিশন' : 'User Management & Roles', route: 'set-roles' },
             { id: 'set-backup', label: isBN ? 'ব্যাকআপ ও রিস্টোর' : 'Backup & Restore', route: 'set-backup' }
           ]

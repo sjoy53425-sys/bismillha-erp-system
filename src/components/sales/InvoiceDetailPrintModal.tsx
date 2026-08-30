@@ -11,21 +11,25 @@ import {
   ShieldCheck,
   Smartphone,
   Eye,
-  Check
+  Check,
+  MessageSquare
 } from 'lucide-react';
 import { ERPStore } from '../../db/dataStore';
 import { useLanguage } from '../../context/LanguageContext';
 import { printInvoice } from '../../utils/printUtility';
+import { WhatsAppInvoiceModal } from './WhatsAppInvoiceModal';
 
 interface InvoiceDetailPrintModalProps {
+  isOpen?: boolean;
   invoiceId: string | null;
   onClose: () => void;
 }
 
-export type PaperSize = 'A4' | 'A5' | 'POS80';
+export type PaperSize = 'A4' | 'A5' | 'POS80' | 'POS58';
 export type CopyType = 'customer' | 'office' | 'challan';
 
 export const InvoiceDetailPrintModal: React.FC<InvoiceDetailPrintModalProps> = ({
+  isOpen = true,
   invoiceId,
   onClose
 }) => {
@@ -43,8 +47,9 @@ export const InvoiceDetailPrintModal: React.FC<InvoiceDetailPrintModalProps> = (
   const [showGuarantors, setShowGuarantors] = useState<boolean>(true);
   const [showInstallments, setShowInstallments] = useState<boolean>(true);
   const [copiedNotice, setCopiedNotice] = useState(false);
+  const [isWhatsAppOpen, setIsWhatsAppOpen] = useState(false);
 
-  if (!invoiceId) return null;
+  if (!isOpen || !invoiceId) return null;
 
   const invoices = ERPStore.getSaleInvoices();
   const invoice = invoices.find(inv => inv.id === invoiceId);
@@ -92,10 +97,12 @@ export const InvoiceDetailPrintModal: React.FC<InvoiceDetailPrintModalProps> = (
     }
   };
 
+  const isThermal = paperSize === 'POS80' || paperSize === 'POS58';
+
   return (
     <div className="fixed inset-0 z-50 print-invoice-modal-backdrop bg-slate-950/80 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4 overflow-y-auto">
       <div className={`bg-white w-full rounded-2xl shadow-2xl border border-slate-200 overflow-hidden my-4 sm:my-8 animate-in fade-in zoom-in-95 duration-150 print-invoice-modal-card transition-all ${
-        paperSize === 'POS80' ? 'max-w-lg' : 'max-w-3xl'
+        paperSize === 'POS58' ? 'max-w-sm' : paperSize === 'POS80' ? 'max-w-lg' : 'max-w-3xl'
       }`}>
         
         {/* ACTION & PRINT OPTIONS HEADER BAR (Hidden when printing) */}
@@ -113,7 +120,9 @@ export const InvoiceDetailPrintModal: React.FC<InvoiceDetailPrintModalProps> = (
                   </span>
                 </span>
                 <p className="text-[11px] text-slate-400">
-                  {paperSize === 'POS80'
+                  {paperSize === 'POS58'
+                    ? (isBN ? '৫৮মিমি মিনি থার্মাল পিওএস রসিদ লাইভ প্রিভিউ' : '58mm Mini POS Thermal Receipt Live Preview')
+                    : paperSize === 'POS80'
                     ? (isBN ? '৮০মিমি থার্মাল পিওএস রসিদ ফরম্যাট লাইভ প্রিভিউ' : '80mm POS Thermal Receipt Slip Live Preview')
                     : (isBN ? 'এ৪ স্ট্যান্ডার্ড ট্যাক্স ইনভয়েস লাইভ প্রিভিউ' : 'A4 Standard Tax Invoice Live Preview')}
                 </p>
@@ -128,8 +137,8 @@ export const InvoiceDetailPrintModal: React.FC<InvoiceDetailPrintModalProps> = (
               >
                 <Printer className="w-4 h-4" />
                 <span>
-                  {paperSize === 'POS80'
-                    ? (isBN ? '৮০মিমি রসিদ প্রিন্ট' : 'Print Thermal Slip')
+                  {isThermal
+                    ? (isBN ? `${paperSize === 'POS58' ? '৫৮মিমি' : '৮০মিমি'} রসিদ প্রিন্ট` : `Print ${paperSize === 'POS58' ? '58mm' : '80mm'} Thermal Slip`)
                     : (isBN ? 'এ৪ ইনভয়েস প্রিন্ট' : 'Print A4 Invoice')}
                 </span>
               </button>
@@ -180,6 +189,20 @@ export const InvoiceDetailPrintModal: React.FC<InvoiceDetailPrintModalProps> = (
                 >
                   <Receipt className="w-3.5 h-3.5" />
                   <span>80mm Thermal</span>
+                </button>
+
+                <button
+                  type="button"
+                  id="toggle-preview-pos58"
+                  onClick={() => handlePaperSizeChange('POS58')}
+                  className={`px-2.5 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1 cursor-pointer transition-all ${
+                    paperSize === 'POS58'
+                      ? 'bg-blue-600 text-white shadow-md'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  <Receipt className="w-3.5 h-3.5" />
+                  <span>58mm POS</span>
                 </button>
 
                 <button
@@ -235,6 +258,16 @@ export const InvoiceDetailPrintModal: React.FC<InvoiceDetailPrintModalProps> = (
 
               <button
                 type="button"
+                onClick={() => setIsWhatsAppOpen(true)}
+                className="px-2.5 py-1 bg-emerald-800 hover:bg-emerald-700 text-emerald-100 rounded-lg text-[11px] font-semibold border border-emerald-700 flex items-center gap-1.5 cursor-pointer transition-colors"
+                title="Send digital receipt via WhatsApp"
+              >
+                <MessageSquare className="w-3 h-3 text-emerald-300" />
+                <span>WhatsApp</span>
+              </button>
+
+              <button
+                type="button"
                 onClick={handleCopyDetails}
                 className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg text-[11px] font-medium border border-slate-700 flex items-center gap-1.5 cursor-pointer transition-colors"
                 title="Copy text summary for WhatsApp/SMS"
@@ -248,11 +281,13 @@ export const InvoiceDetailPrintModal: React.FC<InvoiceDetailPrintModalProps> = (
 
         {/* PRINTABLE PREVIEW CONTENT CONTAINER */}
         <div className="bg-slate-100 p-3 sm:p-6 flex justify-center items-start min-h-[420px] overflow-x-auto">
-          {paperSize === 'POS80' ? (
-            /* 80mm THERMAL RECEIPT PREVIEW (AUTHENTIC ROLL LOOK) */
+          {isThermal ? (
+            /* 80mm & 58mm THERMAL RECEIPT PREVIEW (AUTHENTIC ROLL LOOK) */
             <div
               id="printable-invoice-thermal"
-              className="bg-white text-slate-900 w-full max-w-[340px] p-5 shadow-xl rounded-sm border border-slate-300 font-mono text-xs space-y-3 relative select-text"
+              className={`bg-white text-slate-900 w-full p-4 sm:p-5 shadow-xl rounded-sm border border-slate-300 font-mono space-y-3 relative select-text transition-all ${
+                paperSize === 'POS58' ? 'max-w-[280px] text-[10.5px]' : 'max-w-[340px] text-xs'
+              }`}
               style={{ minHeight: '520px' }}
             >
               {/* Thermal Top Serrated Edge Decoration */}
@@ -719,6 +754,13 @@ export const InvoiceDetailPrintModal: React.FC<InvoiceDetailPrintModalProps> = (
           )}
         </div>
       </div>
+
+      {/* WhatsApp Modal */}
+      <WhatsAppInvoiceModal
+        isOpen={isWhatsAppOpen}
+        onClose={() => setIsWhatsAppOpen(false)}
+        invoice={invoice}
+      />
     </div>
   );
 };

@@ -26,20 +26,36 @@ import {
   UserCheck,
   Monitor,
   Tablet,
-  Activity
+  Activity,
+  Layers,
+  Sparkles,
+  CalendarDays
 } from 'lucide-react';
 import { ERPStore } from '../../db/dataStore';
 import { printTableReport } from '../../utils/printUtility';
+import { DailyReportTab } from './DailyReportTab';
+import { MonthlyReportTab } from './MonthlyReportTab';
+import { YearlyReportTab } from './YearlyReportTab';
+import { LoginFrequencyChart } from './LoginFrequencyChart';
 
 interface ReportsViewProps {
   activeRoute?: string;
 }
 
-type ReportTab = 'sales' | 'purchase' | 'profit' | 'due' | 'imei' | 'login-history';
+type ReportTab = 'daily' | 'monthly' | 'yearly' | 'sales' | 'purchase' | 'profit' | 'due' | 'imei' | 'login-history';
 
 export const ReportsView: React.FC<ReportsViewProps> = ({ activeRoute }) => {
   const getTabFromRoute = (route?: string): ReportTab => {
     switch (route) {
+      case 'rep-daily':
+      case 'daily-report':
+        return 'daily';
+      case 'rep-monthly':
+      case 'monthly-report':
+        return 'monthly';
+      case 'rep-yearly':
+      case 'yearly-report':
+        return 'yearly';
       case 'rep-purchase':
         return 'purchase';
       case 'rep-pnl':
@@ -55,7 +71,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ activeRoute }) => {
       case 'sales-report':
       case 'rep-sales':
       default:
-        return 'sales';
+        return 'daily';
     }
   };
 
@@ -616,21 +632,69 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ activeRoute }) => {
       </div>
 
       {/* Navigation Tabs */}
-      <div className="flex border-b border-slate-200 gap-2 sm:gap-6 text-xs font-bold overflow-x-auto pb-1">
+      <div className="flex border-b border-slate-200 gap-2 sm:gap-4 text-xs font-bold overflow-x-auto pb-1">
+        <button
+          onClick={() => {
+            setTab('daily');
+            setSearchTerm('');
+            setStatusFilter('ALL');
+          }}
+          className={`pb-3 px-2 border-b-2 flex items-center gap-1.5 transition-all shrink-0 cursor-pointer ${
+            tab === 'daily'
+              ? 'border-blue-600 text-blue-600'
+              : 'border-transparent text-slate-500 hover:text-slate-800'
+          }`}
+        >
+          <Calendar className="w-4 h-4 text-blue-600" />
+          Daily Audit Report
+        </button>
+
+        <button
+          onClick={() => {
+            setTab('monthly');
+            setSearchTerm('');
+            setStatusFilter('ALL');
+          }}
+          className={`pb-3 px-2 border-b-2 flex items-center gap-1.5 transition-all shrink-0 cursor-pointer ${
+            tab === 'monthly'
+              ? 'border-indigo-600 text-indigo-600'
+              : 'border-transparent text-slate-500 hover:text-slate-800'
+          }`}
+        >
+          <CalendarDays className="w-4 h-4 text-indigo-600" />
+          Monthly Financials
+        </button>
+
+        <button
+          onClick={() => {
+            setTab('yearly');
+            setSearchTerm('');
+            setStatusFilter('ALL');
+          }}
+          className={`pb-3 px-2 border-b-2 flex items-center gap-1.5 transition-all shrink-0 cursor-pointer ${
+            tab === 'yearly'
+              ? 'border-emerald-600 text-emerald-600'
+              : 'border-transparent text-slate-500 hover:text-slate-800'
+          }`}
+        >
+          <Sparkles className="w-4 h-4 text-emerald-600" />
+          Yearly Statement
+        </button>
+
         <button
           onClick={() => {
             setTab('sales');
             setSearchTerm('');
             setStatusFilter('ALL');
           }}
-          className={`pb-3 px-2 border-b-2 flex items-center gap-2 transition-all shrink-0 cursor-pointer ${
+          className={`pb-3 px-2 border-b-2 flex items-center gap-1.5 transition-all shrink-0 cursor-pointer ${
             tab === 'sales'
               ? 'border-blue-600 text-blue-600'
               : 'border-transparent text-slate-500 hover:text-slate-800'
           }`}
         >
           <BarChart3 className="w-4 h-4" />
-          Sales & Collection Report
+          Sales & Collection
         </button>
 
         <button
@@ -719,7 +783,13 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ activeRoute }) => {
         </button>
       </div>
 
+      {/* Specialized Comprehensive Reports */}
+      {tab === 'daily' && <DailyReportTab />}
+      {tab === 'monthly' && <MonthlyReportTab />}
+      {tab === 'yearly' && <YearlyReportTab />}
+
       {/* Global Filter Bar */}
+      {['sales', 'purchase', 'profit', 'due', 'imei', 'login-history'].includes(tab) && (
       <div className="flex flex-col lg:flex-row items-center justify-between gap-3 bg-white p-4 rounded-xl border border-slate-200/90 shadow-2xs">
         <div className="relative w-full lg:w-80">
           <Search className="w-4 h-4 absolute left-3 top-2.5 text-slate-400" />
@@ -828,6 +898,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ activeRoute }) => {
           )}
         </div>
       </div>
+      )}
 
       {/* ================= TAB 1: SALES REPORT ================= */}
       {tab === 'sales' && (
@@ -1212,7 +1283,10 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ activeRoute }) => {
 
       {/* ================= TAB 6: USER LOGIN HISTORY REPORT ================= */}
       {tab === 'login-history' && (
-        <div className="space-y-4">
+        <div className="space-y-5">
+          {/* 30-Day Login Frequency & Activity Pattern Visualizer */}
+          <LoginFrequencyChart logs={loginLogs} users={users} />
+
           {/* KPI Summary Cards */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             <div className="bg-white p-4 rounded-2xl border border-slate-200/90 shadow-2xs">

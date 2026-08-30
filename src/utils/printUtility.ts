@@ -1,4 +1,4 @@
-import { SaleInvoice, Customer, PurchaseInvoice, Expense, CompanySettings, SupplierPaymentRecord, CustomerPaymentRecord, Supplier } from '../types';
+import { SaleInvoice, Customer, PurchaseInvoice, Expense, CompanySettings, SupplierPaymentRecord, CustomerPaymentRecord, Supplier, InstallmentSale, InstallmentSchedule } from '../types';
 
 /**
  * Universal Print Utility for ERP System
@@ -290,7 +290,7 @@ export function printInvoice(
   invoice: SaleInvoice,
   settings: CompanySettings,
   options: {
-    paperSize?: 'A4' | 'A5' | 'POS80';
+    paperSize?: 'A4' | 'A5' | 'POS80' | 'POS58';
     copyType?: 'customer' | 'office' | 'challan';
     showWatermark?: boolean;
     showGuarantors?: boolean;
@@ -314,8 +314,13 @@ export function printInvoice(
 
   const sym = settings.currencySymbol || '৳';
 
-  // POS 80mm Thermal Receipt Layout
-  if (paperSize === 'POS80') {
+  // POS 80mm & 58mm Thermal Receipt Layout
+  if (paperSize === 'POS80' || paperSize === 'POS58') {
+    const is58 = paperSize === 'POS58';
+    const pageWidth = is58 ? '58mm' : '80mm';
+    const bodyWidth = is58 ? '50mm' : '74mm';
+    const fontSize = is58 ? '10px' : '11px';
+
     const thermalHtml = `
       <!DOCTYPE html>
       <html>
@@ -323,35 +328,35 @@ export function printInvoice(
         <meta charset="utf-8">
         <title>Receipt-${invoice.invoiceNumber}</title>
         <style>
-          @page { size: 80mm auto; margin: 2mm 3mm; }
+          @page { size: ${pageWidth} auto; margin: 2mm 2.5mm; }
           *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
           body {
-            font-family: 'Courier New', Courier, monospace, system-ui;
-            font-size: 11px;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Courier New", monospace;
+            font-size: ${fontSize};
             color: #000;
             background: #fff;
-            width: 74mm;
+            width: ${bodyWidth};
             margin: 0 auto;
-            line-height: 1.25;
+            line-height: 1.3;
           }
           .center { text-align: center; }
           .right { text-align: right; }
           .bold { font-weight: bold; }
           .divider { border-bottom: 1px dashed #000; margin: 4px 0; }
-          .double-divider { border-bottom: 2px solid #000; margin: 6px 0; }
-          table { width: 100%; border-collapse: collapse; margin: 4px 0; font-size: 10.5px; }
-          th { text-align: left; border-bottom: 1px solid #000; padding: 2px 0; }
+          .double-divider { border-bottom: 2px solid #000; margin: 5px 0; }
+          table { width: 100%; border-collapse: collapse; margin: 4px 0; font-size: ${is58 ? '9.5px' : '10.5px'}; }
+          th { text-align: left; border-bottom: 1px solid #000; padding: 2px 0; font-size: ${is58 ? '9px' : '10px'}; }
           td { padding: 2px 0; vertical-align: top; }
-          .logo-text { font-size: 15px; font-weight: 900; letter-spacing: 0.5px; }
-          .barcode { letter-spacing: 3px; font-family: monospace; font-size: 12px; margin-top: 4px; }
+          .logo-text { font-size: ${is58 ? '13px' : '15px'}; font-weight: 900; letter-spacing: 0.3px; }
+          .barcode { letter-spacing: 2px; font-family: monospace; font-size: 11px; margin-top: 4px; }
         </style>
       </head>
       <body>
         <div class="center">
           <div class="logo-text">${escapeHtml(settings.companyName)}</div>
-          <div>${escapeHtml(settings.address)}</div>
-          <div>Phone: ${escapeHtml(settings.phone)}</div>
-          ${settings.vatNumber ? `<div>BIN/VAT: ${escapeHtml(settings.vatNumber)}</div>` : ''}
+          <div style="font-size: ${is58 ? '9px' : '10px'};">${escapeHtml(settings.address)}</div>
+          <div style="font-size: ${is58 ? '9px' : '10px'};">Phone: ${escapeHtml(settings.phone)}</div>
+          ${settings.vatNumber ? `<div style="font-size: 9px;">BIN/VAT: ${escapeHtml(settings.vatNumber)}</div>` : ''}
           <div class="double-divider"></div>
           <div class="bold">*** CASH MEMO / SALES RECEIPT ***</div>
           <div style="font-size: 9px;">${copyLabel}</div>
@@ -380,8 +385,8 @@ export function printInvoice(
               <tr>
                 <td>
                   <div class="bold">${escapeHtml(item.productName)}</div>
-                  ${item.imei1 ? `<div style="font-size: 9px;">IMEI: ${escapeHtml(item.imei1)}</div>` : ''}
-                  ${item.warrantyMonths ? `<div style="font-size: 9px;">Warranty: ${item.warrantyMonths} Mos</div>` : ''}
+                  ${item.imei1 ? `<div style="font-size: 8.5px; font-family: monospace;">IMEI: ${escapeHtml(item.imei1)}</div>` : ''}
+                  ${item.warrantyMonths ? `<div style="font-size: 8.5px;">Warranty: ${item.warrantyMonths} Mos</div>` : ''}
                 </td>
                 <td class="right">${item.quantity}</td>
                 <td class="right">${sym}${(item.quantity * item.unitPrice).toLocaleString()}</td>
@@ -393,7 +398,7 @@ export function printInvoice(
         </table>
 
         <div class="divider"></div>
-        <table style="font-size: 11px;">
+        <table style="font-size: ${is58 ? '10px' : '11px'};">
           <tr>
             <td>Subtotal:</td>
             <td class="right">${sym}${invoice.subtotal.toLocaleString()}</td>
@@ -408,7 +413,7 @@ export function printInvoice(
               ? `<tr><td>Tax / VAT:</td><td class="right">+${sym}${invoice.tax.toLocaleString()}</td></tr>`
               : ''
           }
-          <tr class="bold" style="font-size: 13px;">
+          <tr class="bold" style="font-size: ${is58 ? '11.5px' : '13px'};">
             <td>NET PAYABLE:</td>
             <td class="right">${sym}${invoice.grandTotal.toLocaleString()}</td>
           </tr>
@@ -426,19 +431,19 @@ export function printInvoice(
           invoice.dueAmount > 0 && invoice.monthlyInstallment
             ? `
           <div class="divider"></div>
-          <div class="bold" style="font-size: 10px; background: #eee; padding: 3px; text-align: center;">
-            INSTALLMENT PLAN: ${invoice.installmentMonths || 3} Months @ ${sym}${invoice.monthlyInstallment.toLocaleString()}/mo
+          <div class="bold" style="font-size: 9.5px; background: #eee; padding: 3px; text-align: center;">
+            INSTALLMENT: ${invoice.installmentMonths || 3} Mos @ ${sym}${invoice.monthlyInstallment.toLocaleString()}/mo
           </div>
         `
             : ''
         }
 
         <div class="double-divider"></div>
-        <div class="center" style="font-size: 10px; margin-top: 6px;">
+        <div class="center" style="font-size: 9.5px; margin-top: 5px;">
           <div class="bold">THANK YOU FOR YOUR BUSINESS!</div>
           <div>Sold goods are covered by warranty terms.</div>
           <div class="barcode">*${escapeHtml(invoice.invoiceNumber)}*</div>
-          <div style="font-size: 8px; margin-top: 4px; color: #555;">Software: SmartERP Mobile Suite</div>
+          <div style="font-size: 8px; margin-top: 3px; color: #555;">Bismillah Electronics & Furniture POS</div>
         </div>
       </body>
       </html>
@@ -1753,4 +1758,317 @@ export function printSupplierPaymentVoucher(
   `;
 
   return printHtml(html, `Payment-Voucher-${payment.paymentNumber}`);
+}
+
+/**
+ * Print Hire Purchase / EMI Installment Agreement Contract (A4)
+ */
+export function printInstallmentAgreement(
+  sale: InstallmentSale,
+  settings: CompanySettings
+): Promise<boolean> {
+  const companyName = settings.companyName || 'Bismillah Electronics And Furniture';
+  const companyAddress = settings.address || 'Central Road, Commercial Area';
+  const companyPhone = settings.phone || '+880 1700-000000';
+  const sym = settings.currencySymbol || '৳';
+
+  const scheduleRows = sale.schedules
+    .map(
+      (sc) => `
+      <tr>
+        <td style="text-align: center; font-weight: bold;">#${sc.installmentNo}</td>
+        <td style="font-family: monospace;">${escapeHtml(sc.dueDate)}</td>
+        <td style="text-align: right; font-weight: bold;">${sym}${sc.amount.toLocaleString()}</td>
+        <td style="text-align: right; color: #047857;">${sc.paidAmount > 0 ? sym + sc.paidAmount.toLocaleString() : '—'}</td>
+        <td style="text-align: center;">
+          <span style="font-size: 10px; font-weight: 700; padding: 2px 6px; border-radius: 4px; ${
+            sc.status === 'Paid'
+              ? 'background: #dcfce7; color: #15803d;'
+              : 'background: #f1f5f9; color: #475569;'
+          }">
+            ${sc.status}
+          </span>
+        </td>
+      </tr>
+    `
+    )
+    .join('');
+
+  const html = `
+    <!DOCTYPE html>
+    <html lang="en">
+    <head>
+      <meta charset="UTF-8">
+      <title>EMI Agreement - ${escapeHtml(sale.agreementNo)}</title>
+      <style>
+        ${BASE_PRINT_CSS}
+        .header {
+          border-bottom: 2px solid #1e3a8a;
+          padding-bottom: 10px;
+          margin-bottom: 12px;
+          display: flex;
+          justify-content: space-between;
+          align-items: flex-start;
+        }
+        .company-brand h1 {
+          font-size: 20px;
+          font-weight: 900;
+          color: #1e3a8a;
+          letter-spacing: -0.5px;
+        }
+        .company-brand p {
+          font-size: 11px;
+          color: #475569;
+        }
+        .doc-meta {
+          text-align: right;
+        }
+        .doc-meta h2 {
+          font-size: 15px;
+          font-weight: 900;
+          color: #0f172a;
+        }
+        .info-grid {
+          display: grid;
+          grid-template-columns: 1fr 1fr;
+          gap: 12px;
+          margin-bottom: 14px;
+        }
+        .info-box {
+          background: #f8fafc;
+          border: 1px solid #e2e8f0;
+          border-radius: 6px;
+          padding: 10px 12px;
+          font-size: 11px;
+        }
+        .info-box h3 {
+          font-size: 10px;
+          font-weight: 800;
+          text-transform: uppercase;
+          color: #1e3a8a;
+          margin-bottom: 6px;
+          border-bottom: 1px dashed #cbd5e1;
+          padding-bottom: 3px;
+        }
+        .terms-box {
+          background: #fffbeb;
+          border: 1px solid #fef3c7;
+          border-radius: 6px;
+          padding: 10px 12px;
+          font-size: 10px;
+          color: #92400e;
+          line-height: 1.45;
+          margin-bottom: 14px;
+        }
+        .terms-box h4 {
+          font-weight: 800;
+          text-transform: uppercase;
+          margin-bottom: 4px;
+        }
+      </style>
+    </head>
+    <body>
+      <div class="print-wrapper">
+        <div class="header">
+          <div class="company-brand">
+            <h1>${escapeHtml(companyName)}</h1>
+            <p>${escapeHtml(companyAddress)}</p>
+            <p>Phone: ${escapeHtml(companyPhone)} | Email: ${escapeHtml(settings.email || '')}</p>
+          </div>
+          <div class="doc-meta">
+            <h2>HIRE PURCHASE / EMI AGREEMENT</h2>
+            <div style="font-size: 11px; color: #64748b;">কিস্তি বিক্রয় চুক্তিপত্র</div>
+            <div style="font-family: monospace; font-weight: bold; font-size: 13px; color: #1e3a8a; margin-top: 4px;">
+              Agreement #: ${escapeHtml(sale.agreementNo)}
+            </div>
+            <div style="font-size: 10px; color: #64748b;">Date: <strong>${escapeHtml(sale.startDate)}</strong></div>
+          </div>
+        </div>
+
+        <div class="info-grid">
+          <div class="info-box">
+            <h3>Customer Particulars (ক্রেতার বিবরণ)</h3>
+            <div style="font-weight: bold; font-size: 13px; color: #0f172a;">${escapeHtml(sale.customerName)}</div>
+            <div>Phone: <strong>${escapeHtml(sale.customerPhone)}</strong></div>
+            <div>Address: ${escapeHtml(sale.customerAddress)}</div>
+          </div>
+
+          <div class="info-box">
+            <h3>Guarantor Particulars (জামিনদারের বিবরণ)</h3>
+            <div style="font-weight: bold; font-size: 13px; color: #0f172a;">${escapeHtml(sale.guarantorName || 'N/A')}</div>
+            <div>Phone: <strong>${escapeHtml(sale.guarantorPhone || 'N/A')}</strong></div>
+            <div>NID / ID: ${escapeHtml(sale.guarantorNid || 'N/A')}</div>
+            <div>Address: ${escapeHtml(sale.guarantorAddress || 'N/A')}</div>
+          </div>
+        </div>
+
+        <div class="info-box" style="margin-bottom: 14px;">
+          <h3>Financed Product & Commercial Terms (পণ্যের তথ্য ও কিস্তি শর্ত)</h3>
+          <div style="display: grid; grid-template-columns: 2fr 1fr 1fr 1fr; gap: 8px; margin-top: 4px;">
+            <div>
+              <div style="color: #64748b; font-size: 10px;">Item Description:</div>
+              <div style="font-weight: bold; color: #0f172a;">${escapeHtml(sale.productDetails)}</div>
+            </div>
+            <div>
+              <div style="color: #64748b; font-size: 10px;">Cash Price:</div>
+              <div style="font-weight: bold;">${sym}${sale.totalProductPrice.toLocaleString()}</div>
+            </div>
+            <div>
+              <div style="color: #64748b; font-size: 10px;">Down Payment:</div>
+              <div style="font-weight: bold; color: #047857;">${sym}${sale.downPayment.toLocaleString()}</div>
+            </div>
+            <div>
+              <div style="color: #64748b; font-size: 10px;">Total Payable:</div>
+              <div style="font-weight: bold; color: #1e3a8a;">${sym}${sale.totalPayable.toLocaleString()}</div>
+            </div>
+          </div>
+        </div>
+
+        <h4 style="font-size: 11px; font-weight: 800; text-transform: uppercase; color: #1e3a8a; margin-bottom: 4px;">
+          Installment Repayment Schedule (পরিশোধের সময়সূচী - মোট ${sale.installmentCount} কিস্তি)
+        </h4>
+
+        <table class="table" style="margin-bottom: 12px;">
+          <thead>
+            <tr>
+              <th style="width: 10%; text-align: center;">Installment #</th>
+              <th style="width: 25%;">Due Date</th>
+              <th style="width: 25%; text-align: right;">Amount (${sym})</th>
+              <th style="width: 25%; text-align: right;">Paid Amount</th>
+              <th style="width: 15%; text-align: center;">Status</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${scheduleRows}
+          </tbody>
+        </table>
+
+        <div class="terms-box">
+          <h4>Terms & Conditions of Hire Purchase (চুক্তিপত্রের সাধারণ শর্তাবলী)</h4>
+          1. The product remains the property of the company until all installments and dues are settled in full.<br/>
+          2. The purchaser agrees to pay each monthly installment on or before the due date.<br/>
+          3. In case of failure to pay 2 consecutive installments, the seller reserves the right to repossess the goods or take legal action.<br/>
+          4. The guarantor assumes full joint and several financial liability for the settlement of this hire purchase agreement.
+        </div>
+
+        <div class="signatures" style="margin-top: 25px;">
+          <div class="sig-line">Purchaser (ক্রেতার স্বাক্ষর)</div>
+          <div class="sig-line">Guarantor (জামিনদারের স্বাক্ষর)</div>
+          <div class="sig-line">Sales Officer</div>
+          <div class="sig-line">Authorized Showroom Manager</div>
+        </div>
+
+        <div class="footer-note" style="margin-top: 15px;">
+          Official Bismillah Electronics And Furniture Hire Purchase Agreement &bull; Printed on ${new Date().toLocaleDateString()}
+        </div>
+      </div>
+    </body>
+    </html>
+  `;
+
+  return printHtml(html, `EMI-Agreement-${sale.agreementNo}`);
+}
+
+/**
+ * Print EMI Installment Payment Receipt (80mm Thermal Slip or A4)
+ */
+export function printInstallmentReceipt(
+  sale: InstallmentSale,
+  schedule: InstallmentSchedule,
+  settings: CompanySettings,
+  paperSize: '80mm' | '58mm' | 'A4' = '80mm'
+): Promise<boolean> {
+  const companyName = settings.companyName || 'Bismillah Electronics And Furniture';
+  const companyAddress = settings.address || 'Central Road, Commercial Area';
+  const companyPhone = settings.phone || '+880 1700-000000';
+  const sym = settings.currencySymbol || '৳';
+
+  const isThermal = paperSize === '80mm' || paperSize === '58mm';
+  const widthMm = paperSize === '58mm' ? '58mm' : '80mm';
+
+  if (isThermal) {
+    const html = `
+      <!DOCTYPE html>
+      <html lang="en">
+      <head>
+        <meta charset="UTF-8">
+        <title>EMI Receipt #${schedule.installmentNo}</title>
+        <style>
+          @page {
+            margin: 2mm 3mm;
+            size: ${widthMm} auto;
+          }
+          *, *::before, *::after {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+          }
+          body {
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, monospace;
+            color: #000;
+            background: #fff;
+            font-size: 11px;
+            line-height: 1.35;
+            width: ${widthMm};
+            margin: 0 auto;
+          }
+          .thermal-center { text-align: center; }
+          .thermal-bold { font-weight: bold; }
+          .thermal-line { border-top: 1px dashed #000; margin: 5px 0; }
+          .thermal-double { border-top: 1px solid #000; border-bottom: 1px solid #000; padding: 4px 0; margin: 5px 0; }
+          .row { display: flex; justify-content: space-between; margin-bottom: 2px; }
+        </style>
+      </head>
+      <body>
+        <div style="padding: 4px;">
+          <div class="thermal-center">
+            <div class="thermal-bold" style="font-size: 13px;">${escapeHtml(companyName)}</div>
+            <div style="font-size: 10px;">${escapeHtml(companyAddress)}</div>
+            <div style="font-size: 10px;">Tel: ${escapeHtml(companyPhone)}</div>
+            <div class="thermal-line"></div>
+            <div class="thermal-bold" style="font-size: 12px; text-transform: uppercase;">EMI PAYMENT RECEIPT</div>
+            <div style="font-size: 9.5px;">কিস্তি জমার মানি রসিদ</div>
+          </div>
+
+          <div class="thermal-line"></div>
+
+          <div class="row"><span>Agreement #:</span><span class="thermal-bold">${escapeHtml(sale.agreementNo)}</span></div>
+          <div class="row"><span>Installment #:</span><span class="thermal-bold">#${schedule.installmentNo} of ${sale.installmentCount}</span></div>
+          <div class="row"><span>Date:</span><span>${schedule.paidDate || new Date().toISOString().split('T')[0]}</span></div>
+          <div class="row"><span>Customer:</span><span class="thermal-bold">${escapeHtml(sale.customerName)}</span></div>
+          <div class="row"><span>Phone:</span><span>${escapeHtml(sale.customerPhone)}</span></div>
+          <div class="row"><span>Item:</span><span>${escapeHtml(sale.productDetails)}</span></div>
+
+          <div class="thermal-double">
+            <div class="row thermal-bold" style="font-size: 12px;">
+              <span>Amount Paid:</span>
+              <span>${sym}${(schedule.paidAmount || schedule.amount).toLocaleString()}</span>
+            </div>
+            ${schedule.penalty > 0 ? `<div class="row" style="font-size: 10px;"><span>Late Penalty:</span><span>${sym}${schedule.penalty.toLocaleString()}</span></div>` : ''}
+            <div class="row" style="font-size: 10px;">
+              <span>Method:</span>
+              <span>${escapeHtml(schedule.paymentMethod || 'Cash')}</span>
+            </div>
+          </div>
+
+          <div class="row" style="font-size: 10.5px;">
+            <span>Remaining Due:</span>
+            <span class="thermal-bold">${sym}${sale.remainingDue.toLocaleString()}</span>
+          </div>
+
+          <div class="thermal-line"></div>
+          <div class="thermal-center" style="font-size: 9.5px; margin-top: 6px;">
+            Thank you for paying on time!<br/>
+            সময়মত কিস্তি পরিশোধের জন্য ধন্যবাদ।<br/>
+            *** Computer Generated Slip ***
+          </div>
+        </div>
+      </body>
+      </html>
+    `;
+    return printHtml(html, `EMI-Slip-${sale.agreementNo}-${schedule.installmentNo}`);
+  }
+
+  // A4 Format
+  return printInstallmentAgreement(sale, settings);
 }

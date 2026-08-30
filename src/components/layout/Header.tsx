@@ -20,12 +20,19 @@ import {
   Lock,
   ShieldCheck,
   Sparkles,
-  Clock
+  Clock,
+  Scan,
+  KeyRound,
+  Users
 } from 'lucide-react';
 import { ERPStore } from '../../db/dataStore';
 import { useLanguage } from '../../context/LanguageContext';
+import { useToast } from '../../context/ToastContext';
 import { useSessionSecurity } from '../../context/SessionSecurityContext';
+import { useAuth } from '../../context/AuthContext';
 import { EditProfileModal } from './EditProfileModal';
+import { BarcodeScannerModal } from '../common/BarcodeScannerModal';
+import { ResetDatabaseModal } from '../common/ResetDatabaseModal';
 
 interface HeaderProps {
   pageTitle: string;
@@ -46,8 +53,13 @@ export const Header: React.FC<HeaderProps> = ({
   const [showNotifications, setShowNotifications] = useState(false);
   const [showUserMenu, setShowUserMenu] = useState(false);
   const [showEditProfileModal, setShowEditProfileModal] = useState(false);
+  const [showScannerModal, setShowScannerModal] = useState(false);
+  const [showResetDbModal, setShowResetDbModal] = useState(false);
   const { language, toggleLanguage, t } = useLanguage();
+  const isBN = language === 'BN';
+  const { addToast } = useToast();
   const { lockSession, logout: logoutSession, remainingSeconds, resetInactivityTimer, securityConfig } = useSessionSecurity();
+  const { logout: authLogout, setShowCredentialsModal, currentUser } = useAuth();
 
   const mins = Math.floor(remainingSeconds / 60);
   const secs = remainingSeconds % 60;
@@ -160,6 +172,16 @@ export const Header: React.FC<HeaderProps> = ({
           </div>
         )}
 
+        {/* Quick Camera Barcode / IMEI Scanner */}
+        <button
+          onClick={() => setShowScannerModal(true)}
+          className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-lg border border-blue-200 transition-colors shadow-2xs"
+          title="Scan Barcode / QR / IMEI with Camera"
+        >
+          <Scan className="w-4 h-4 text-blue-600 animate-pulse" />
+          <span className="hidden md:inline">Scan Barcode</span>
+        </button>
+
         {/* Language Selector */}
         <div className="relative">
           <button
@@ -220,7 +242,13 @@ export const Header: React.FC<HeaderProps> = ({
                     notifications.map(n => (
                       <div
                         key={n.id}
-                        onClick={() => ERPStore.markNotificationRead(n.id)}
+                        onClick={() => {
+                          ERPStore.markNotificationRead(n.id);
+                          if (n.type === 'warning' || n.title.toLowerCase().includes('stock')) {
+                            onNavigate('inv-low-stock');
+                            setShowNotifications(false);
+                          }
+                        }}
                         className={`p-3 text-xs flex gap-3 hover:bg-slate-50 cursor-pointer transition-colors ${
                           !n.read ? 'bg-blue-50/40 font-medium' : ''
                         }`}
@@ -259,6 +287,17 @@ export const Header: React.FC<HeaderProps> = ({
           ) : (
             <Maximize className="w-5 h-5" />
           )}
+        </button>
+
+        {/* Login Credentials Quick Trigger */}
+        <button
+          onClick={() => setShowCredentialsModal(true)}
+          className="hidden md:flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100/80 text-amber-900 border border-amber-300 text-xs font-bold transition-all cursor-pointer shadow-2xs"
+          title="Show My Login ID & Password"
+        >
+          <KeyRound className="w-3.5 h-3.5 text-amber-600" />
+          <span className="hidden lg:inline">{isBN ? 'লগইন আইডি ও পাসওয়ার্ড' : 'My Login Info'}</span>
+          <span className="lg:hidden">ID/Pass</span>
         </button>
 
         {/* User Profile Pill */}
@@ -326,6 +365,17 @@ export const Header: React.FC<HeaderProps> = ({
                   <button
                     onClick={() => {
                       setShowUserMenu(false);
+                      setShowCredentialsModal(true);
+                    }}
+                    className="w-full px-3.5 py-2 text-left hover:bg-amber-50/80 flex items-center gap-2.5 text-amber-800 font-bold cursor-pointer transition-colors"
+                  >
+                    <KeyRound className="w-4 h-4 text-amber-600" />
+                    <span>{isBN ? 'লগইন আইডি ও পাসওয়ার্ড দেখুন' : 'My Login ID & Password'}</span>
+                  </button>
+
+                  <button
+                    onClick={() => {
+                      setShowUserMenu(false);
                       setShowEditProfileModal(true);
                     }}
                     className="w-full px-3.5 py-2 text-left hover:bg-slate-50 flex items-center gap-2.5 text-blue-600 font-bold cursor-pointer transition-colors"
@@ -370,14 +420,12 @@ export const Header: React.FC<HeaderProps> = ({
                   <button
                     onClick={() => {
                       setShowUserMenu(false);
-                      if (window.confirm('Reset database to default sample records?')) {
-                        ERPStore.resetToSeed();
-                      }
+                      setShowResetDbModal(true);
                     }}
-                    className="w-full px-3.5 py-2 text-left hover:bg-slate-50 flex items-center gap-2.5 text-slate-600 font-medium cursor-pointer transition-colors"
+                    className="w-full px-3.5 py-2 text-left hover:bg-rose-50/70 flex items-center gap-2.5 text-rose-600 font-medium cursor-pointer transition-colors"
                   >
-                    <RotateCcw className="w-4 h-4 text-slate-400" />
-                    Reset Sample Database
+                    <RotateCcw className="w-4 h-4 text-rose-500" />
+                    {isBN ? 'নমুনা ডেটাবেস রিসেট' : 'Reset Sample Database'}
                   </button>
                 </div>
 
@@ -386,12 +434,12 @@ export const Header: React.FC<HeaderProps> = ({
                 <button
                   onClick={() => {
                     setShowUserMenu(false);
-                    logoutSession();
+                    authLogout();
                   }}
-                  className="w-full px-3 py-2 text-left hover:bg-slate-50 flex items-center gap-2 text-red-600 font-medium cursor-pointer"
+                  className="w-full px-3.5 py-2 text-left hover:bg-rose-50 flex items-center gap-2.5 text-rose-600 font-bold cursor-pointer transition-colors"
                 >
-                  <LogOut className="w-4 h-4" />
-                  Logout
+                  <LogOut className="w-4 h-4 text-rose-500" />
+                  <span>{isBN ? 'লগআউট (লগইন স্ক্রিন)' : 'Log Out (Sign In Screen)'}</span>
                 </button>
               </motion.div>
             )}
@@ -399,10 +447,44 @@ export const Header: React.FC<HeaderProps> = ({
         </div>
       </div>
 
+      {/* Reset Sample Database Confirmation Modal */}
+      <ResetDatabaseModal
+        isOpen={showResetDbModal}
+        onClose={() => setShowResetDbModal(false)}
+        onSuccess={() => {
+          setSettings(ERPStore.getSettings());
+        }}
+      />
+
       {/* Edit Profile & Avatar Modal */}
       <EditProfileModal
         isOpen={showEditProfileModal}
         onClose={() => setShowEditProfileModal(false)}
+      />
+
+      {/* Live Camera Barcode & IMEI Scanner Modal */}
+      <BarcodeScannerModal
+        isOpen={showScannerModal}
+        onClose={() => setShowScannerModal(false)}
+        onScan={(code) => {
+          // Dispatch global event for search and inventory lookups
+          window.dispatchEvent(new CustomEvent('barcode_scanned', { detail: { code } }));
+          const match = ERPStore.getProductByImeiOrBarcode(code);
+          if (match) {
+            addToast({
+              type: 'success',
+              title: isBN ? 'বারকোড / আইএমইআই শনাক্ত হয়েছে' : 'Barcode / IMEI Detected',
+              message: `${match.product.name} ${match.imeiRecord ? `(IMEI: ${match.imeiRecord.imei1})` : `(Stock: ${match.product.stockQuantity})`}`
+            });
+            onNavigate('products');
+          } else {
+            addToast({
+              type: 'info',
+              title: isBN ? `স্ক্যান কোড: ${code}` : `Scanned Code: ${code}`,
+              message: isBN ? 'অনুসন্ধান ও ফর্মের জন্য তথ্য পাঠানো হয়েছে' : 'Dispatched to search & active forms.'
+            });
+          }
+        }}
       />
     </header>
   );

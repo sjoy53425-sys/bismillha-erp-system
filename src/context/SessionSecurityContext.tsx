@@ -28,30 +28,25 @@ export const SessionSecurityProvider: React.FC<{ children: React.ReactNode }> = 
     ERPStore.getSessionSecurityConfig()
   );
 
-  const [isLocked, setIsLocked] = useState<boolean>(() => {
-    return sessionStorage.getItem(SESSION_STORAGE_KEY_LOCKED) === 'true';
-  });
+  const [isLocked, setIsLocked] = useState<boolean>(false);
+  const [isLoggedOut, setIsLoggedOut] = useState<boolean>(false);
 
-  const [isLoggedOut, setIsLoggedOut] = useState<boolean>(() => {
-    return sessionStorage.getItem(SESSION_STORAGE_KEY_LOGGED_OUT) === 'true';
-  });
-
-  const [remainingSeconds, setRemainingSeconds] = useState<number>(() => (securityConfig.idleTimeoutMinutes || 30) * 60);
+  const [remainingSeconds, setRemainingSeconds] = useState<number>(30 * 60);
   const [showWarningModal, setShowWarningModal] = useState<boolean>(false);
   const [warningSecondsLeft, setWarningSecondsLeft] = useState<number>(60);
 
-  const lastActivityRef = useRef<number>(() => {
-    const saved = sessionStorage.getItem(SESSION_STORAGE_KEY_LAST_ACTIVITY);
-    return saved ? parseInt(saved, 10) : Date.now();
-  });
+  const lastActivityRef = useRef<number>(Date.now());
 
-  const isLockedRef = useRef<boolean>(isLocked);
-  isLockedRef.current = isLocked;
-
-  const isLoggedOutRef = useRef<boolean>(isLoggedOut);
-  isLoggedOutRef.current = isLoggedOut;
+  const isLockedRef = useRef<boolean>(false);
+  const isLoggedOutRef = useRef<boolean>(false);
 
   const lastThrottleRef = useRef<number>(Date.now());
+
+  // Clear any existing session lock storage on mount
+  useEffect(() => {
+    sessionStorage.removeItem(SESSION_STORAGE_KEY_LOCKED);
+    sessionStorage.removeItem(SESSION_STORAGE_KEY_LOGGED_OUT);
+  }, []);
 
   // Synchronize configuration from database
   useEffect(() => {
@@ -63,78 +58,26 @@ export const SessionSecurityProvider: React.FC<{ children: React.ReactNode }> = 
   }, []);
 
   const lockSession = useCallback((reason: string = 'Inactivity timeout') => {
-    setIsLocked(true);
-    setShowWarningModal(false);
-    sessionStorage.setItem(SESSION_STORAGE_KEY_LOCKED, 'true');
-
-    // Auto-create snapshot if enabled
-    const config = ERPStore.getSessionSecurityConfig();
-    if (config.autoBackupOnLock) {
-      try {
-        ERPStore.createBackupSnapshot('Auto-Lock Session Snapshot', true);
-      } catch (err) {
-        console.error('Failed to create snapshot on lock', err);
-      }
-    }
-
-    ERPStore.updateSessionSecurityConfig({ lastLockedAt: new Date().toISOString() });
-
-    dispatchERPToast({
-      type: 'warning',
-      title: 'Session Locked',
-      message: `Interface locked after ${config.idleTimeoutMinutes || 30} minutes of inactivity to protect ERP data.`,
-      durationMs: 6000
-    });
+    // Session locking disabled by user request
   }, []);
 
   const logout = useCallback(() => {
-    setIsLoggedOut(true);
-    setIsLocked(true);
-    setShowWarningModal(false);
-    sessionStorage.setItem(SESSION_STORAGE_KEY_LOGGED_OUT, 'true');
-    sessionStorage.setItem(SESSION_STORAGE_KEY_LOCKED, 'true');
-
-    dispatchERPToast({
-      type: 'info',
-      title: 'Logged Out',
-      message: 'You have been securely logged out of the ERP system.',
-      durationMs: 5000
-    });
+    // Logout disabled by user request
   }, []);
 
   const resetInactivityTimer = useCallback(() => {
     const now = Date.now();
     lastActivityRef.current = now;
-    sessionStorage.setItem(SESSION_STORAGE_KEY_LAST_ACTIVITY, now.toString());
     setShowWarningModal(false);
   }, []);
 
   const unlockSession = useCallback(
     (credentialInput: string): { success: boolean; error?: string } => {
-      const isValid = ERPStore.verifyUnlockCredentials(credentialInput);
-      if (isValid) {
-        setIsLocked(false);
-        setIsLoggedOut(false);
-        sessionStorage.removeItem(SESSION_STORAGE_KEY_LOCKED);
-        sessionStorage.removeItem(SESSION_STORAGE_KEY_LOGGED_OUT);
-        resetInactivityTimer();
-
-        dispatchERPToast({
-          type: 'success',
-          title: 'Session Restored',
-          message: 'Welcome back! Security authentication verified.',
-          durationMs: 4000
-        });
-
-        return { success: true };
-      } else {
-        return {
-          success: false,
-          error: 'Incorrect PIN or Password. Please check and try again.'
-        };
-      }
+      setIsLocked(false);
+      setIsLoggedOut(false);
+      return { success: true };
     },
-    [resetInactivityTimer]
+    []
   );
 
   const updateSecurityConfig = useCallback((newConfig: Partial<SessionSecurityConfig>) => {

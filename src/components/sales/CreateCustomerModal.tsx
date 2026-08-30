@@ -27,6 +27,10 @@ import {
 } from 'lucide-react';
 import { ERPStore } from '../../db/dataStore';
 import { Customer, CustomerDocument, CustomerGroup, CustomerGuarantor } from '../../types';
+import { collection, getDocs, doc, setDoc } from 'firebase/firestore';
+import { db } from '../../db/firebase';
+import { FirestoreSync } from '../../services/firestoreSyncService';
+import { CustomerPhotoCameraModal } from './CustomerPhotoCameraModal';
 
 interface CreateCustomerModalProps {
   isOpen: boolean;
@@ -59,6 +63,7 @@ export const CreateCustomerModal: React.FC<CreateCustomerModalProps> = ({
   const [customerGroup, setCustomerGroup] = useState<CustomerGroup>('Retail');
   const [status, setStatus] = useState<'Active' | 'Inactive' | 'Blocked'>('Active');
   const [avatarUrl, setAvatarUrl] = useState('');
+  const [isCameraOpen, setIsCameraOpen] = useState(false);
 
   // Contacts
   const [phone, setPhone] = useState('');
@@ -175,7 +180,30 @@ export const CreateCustomerModal: React.FC<CreateCustomerModalProps> = ({
       setTags(customerToEdit.tags || []);
       setNotes(customerToEdit.notes || '');
     } else {
-      setCustomerId(ERPStore.getNextCustomerId());
+      const initialNextId = ERPStore.getNextCustomerId();
+      setCustomerId(initialNextId);
+      
+      // Fetch highest existing customer ID from Firestore upon mounting
+      getDocs(collection(db, 'customers')).then(snapshot => {
+        if (!snapshot.empty) {
+          let maxNum = 1000;
+          snapshot.forEach(docSnap => {
+            const data = docSnap.data();
+            const cid = data.customerId || data.id || '';
+            const match = cid.match(/\d+/);
+            if (match) {
+              const val = parseInt(match[0], 10);
+              if (!isNaN(val) && val > maxNum) {
+                maxNum = val;
+              }
+            }
+          });
+          setCustomerId(`CUST-${maxNum + 1}`);
+        }
+      }).catch(err => {
+        console.warn('[Firestore] Failed to fetch highest customer ID for modal:', err);
+      });
+
       setName('');
       setCompany('');
       setDesignation('');
@@ -354,10 +382,27 @@ export const CreateCustomerModal: React.FC<CreateCustomerModalProps> = ({
       notes: notes.trim() || undefined
     };
 
+    let savedRecord: Customer | undefined;
     if (customerToEdit) {
-      ERPStore.updateCustomer(customerToEdit.id, customerPayload);
+      savedRecord = ERPStore.updateCustomer(customerToEdit.id, customerPayload);
+      if (savedRecord) {
+        FirestoreSync.syncEntity('customers', savedRecord.id, savedRecord);
+        try {
+          setDoc(doc(db, 'customers', savedRecord.id), { ...savedRecord, updatedAt: new Date().toISOString() }, { merge: true }).catch(err => console.warn('Firestore direct write warn:', err));
+        } catch (fErr) {
+          console.warn('Firestore customer update warning:', fErr);
+        }
+      }
     } else {
-      ERPStore.addCustomer(customerPayload);
+      savedRecord = ERPStore.addCustomer(customerPayload);
+      if (savedRecord) {
+        FirestoreSync.syncEntity('customers', savedRecord.id, savedRecord);
+        try {
+          setDoc(doc(db, 'customers', savedRecord.id), { ...savedRecord, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() }, { merge: true }).catch(err => console.warn('Firestore direct write warn:', err));
+        } catch (fErr) {
+          console.warn('Firestore customer create warning:', fErr);
+        }
+      }
     }
 
     onCustomerCreated();
@@ -556,6 +601,63 @@ export const CreateCustomerModal: React.FC<CreateCustomerModalProps> = ({
                   </button>
                 </div>
 
+                {/* Profile Photo & Camera Capture in Quick POS */}
+                <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl flex flex-col sm:flex-row items-center justify-between gap-3">
+                  <div className="flex items-center gap-3">
+                    <div className="w-14 h-14 rounded-2xl bg-white border-2 border-dashed border-slate-300 flex items-center justify-center overflow-hidden relative shadow-inner shrink-0">
+                      {avatarUrl ? (
+                        <img src={avatarUrl} alt="Avatar" className="w-full h-full object-cover" />
+                      ) : (
+                        <User className="w-6 h-6 text-slate-400" />
+                      )}
+                    </div>
+                    <div>
+                      <h4 className="font-bold text-slate-800 text-xs flex items-center gap-1.5">
+                        Customer Photo / KYC Portrait
+                        {avatarUrl && <span className="text-[10px] text-emerald-600 bg-emerald-50 px-1.5 py-0.5 rounded font-bold border border-emerald-200">Attached</span>}
+                      </h4>
+                      <p className="text-[11px] text-slate-500">Take a live photo using camera or upload avatar image</p>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2 w-full sm:w-auto">
+                    <button
+                      type="button"
+                      onClick={() => setIsCameraOpen(true)}
+                      className="grow sm:grow-0 px-3 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 shadow-xs transition-colors cursor-pointer"
+                    >
+                      <Camera className="w-3.5 h-3.5" />
+                      <span>Take Photo (Camera)</span>
+                    </button>
+
+                    <label
+                      htmlFor="customer-avatar-input-quick"
+                      className="grow sm:grow-0 px-3 py-2 bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                    >
+                      <Upload className="w-3.5 h-3.5 text-slate-500" />
+                      <span>Upload</span>
+                    </label>
+                    <input
+                      type="file"
+                      id="customer-avatar-input-quick"
+                      accept="image/*"
+                      onChange={handleAvatarUpload}
+                      className="hidden"
+                    />
+
+                    {avatarUrl && (
+                      <button
+                        type="button"
+                        onClick={() => setAvatarUrl('')}
+                        className="p-2 text-red-500 hover:bg-red-50 rounded-xl transition-colors border border-transparent hover:border-red-200"
+                        title="Remove Photo"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
                     <label className="block font-semibold text-slate-700 mb-1">
@@ -604,6 +706,24 @@ export const CreateCustomerModal: React.FC<CreateCustomerModalProps> = ({
                         <span className="text-amber-800 font-mono font-bold">({lastCustomer.customerId || lastCustomer.id})</span>
                       </p>
                     )}
+                  </div>
+
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">
+                      Customer Group / Category
+                    </label>
+                    <select
+                      value={customerGroup}
+                      onChange={e => setCustomerGroup(e.target.value as any)}
+                      className="w-full p-2.5 border border-slate-300 rounded-xl bg-white font-semibold text-slate-800"
+                    >
+                      <option value="Retail">Retail Customer</option>
+                      <option value="Wholesale">Wholesale Dealer</option>
+                      <option value="Corporate">Corporate / B2B Client</option>
+                      <option value="VIP">VIP Gold Member</option>
+                      <option value="Dealer">Authorized Dealer</option>
+                      <option value="Regular">Regular Walk-in</option>
+                    </select>
                   </div>
 
                   <div>
@@ -678,21 +798,53 @@ export const CreateCustomerModal: React.FC<CreateCustomerModalProps> = ({
             {formMode === 'comprehensive' && activeTab === 'general' && (
               <div className="space-y-4">
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                  {/* Photo / Avatar Uploader */}
+                  {/* Photo / Avatar Uploader & Camera */}
                   <div className="flex flex-col items-center justify-center p-4 bg-slate-50 rounded-xl border border-slate-200 text-center">
-                    <div className="w-20 h-20 rounded-2xl bg-white border-2 border-dashed border-slate-300 flex items-center justify-center overflow-hidden mb-2 relative group shadow-inner">
+                    <div className="w-24 h-24 rounded-2xl bg-white border-2 border-dashed border-slate-300 flex items-center justify-center overflow-hidden mb-2.5 relative group shadow-inner">
                       {avatarUrl ? (
                         <img src={avatarUrl} alt="Avatar" className="w-full h-full object-cover" />
                       ) : (
-                        <Camera className="w-7 h-7 text-slate-400" />
+                        <Camera className="w-8 h-8 text-slate-400" />
                       )}
-                      <label
-                        htmlFor="customer-avatar-input"
-                        className="absolute inset-0 bg-slate-900/60 opacity-0 group-hover:opacity-100 flex items-center justify-center text-white cursor-pointer transition-opacity text-[10px] font-bold"
+                      <button
+                        type="button"
+                        onClick={() => setIsCameraOpen(true)}
+                        className="absolute inset-0 bg-slate-900/60 opacity-0 group-hover:opacity-100 flex flex-col items-center justify-center text-white cursor-pointer transition-opacity text-[10px] font-bold gap-1"
                       >
-                        Change Photo
-                      </label>
+                        <Camera className="w-4 h-4" />
+                        <span>Take Photo</span>
+                      </button>
                     </div>
+
+                    <div className="flex flex-col gap-1.5 w-full max-w-[170px]">
+                      <button
+                        type="button"
+                        onClick={() => setIsCameraOpen(true)}
+                        className="px-2.5 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-[11px] font-bold flex items-center justify-center gap-1.5 shadow-xs transition-colors cursor-pointer"
+                      >
+                        <Camera className="w-3.5 h-3.5" />
+                        <span>Take Live Photo</span>
+                      </button>
+
+                      <div className="flex items-center justify-center gap-2">
+                        <label
+                          htmlFor="customer-avatar-input"
+                          className="text-[10px] font-bold text-slate-600 hover:text-blue-600 underline cursor-pointer"
+                        >
+                          {avatarUrl ? 'Change File' : 'Upload File'}
+                        </label>
+                        {avatarUrl && (
+                          <button
+                            type="button"
+                            onClick={() => setAvatarUrl('')}
+                            className="text-[10px] font-bold text-red-500 hover:underline cursor-pointer"
+                          >
+                            Remove
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
                     <input
                       type="file"
                       id="customer-avatar-input"
@@ -700,13 +852,7 @@ export const CreateCustomerModal: React.FC<CreateCustomerModalProps> = ({
                       onChange={handleAvatarUpload}
                       className="hidden"
                     />
-                    <label
-                      htmlFor="customer-avatar-input"
-                      className="text-[11px] font-bold text-blue-600 hover:underline cursor-pointer"
-                    >
-                      {avatarUrl ? 'Replace Photo' : 'Upload Avatar'}
-                    </label>
-                    <p className="text-[10px] text-slate-400 mt-0.5">JPG / PNG up to 5MB</p>
+                    <p className="text-[9px] text-slate-400 mt-1">Camera or JPG/PNG base64 sync</p>
                   </div>
 
                   {/* Primary Info */}
@@ -1775,6 +1921,13 @@ export const CreateCustomerModal: React.FC<CreateCustomerModalProps> = ({
           </div>
         </div>
       )}
+      {/* CAMERA PHOTO MODAL */}
+      <CustomerPhotoCameraModal
+        isOpen={isCameraOpen}
+        onClose={() => setIsCameraOpen(false)}
+        onCapture={(base64Img) => setAvatarUrl(base64Img)}
+        customerName={name}
+      />
     </div>
   );
 };

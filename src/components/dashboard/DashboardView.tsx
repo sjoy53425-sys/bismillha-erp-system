@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { motion } from 'motion/react';
 import {
   PlusCircle,
@@ -27,10 +27,11 @@ import { DateFilterType } from '../../types';
 import { useLanguage } from '../../context/LanguageContext';
 import { InventoryTurnoverPanel } from './InventoryTurnoverPanel';
 import { DailySalesRevenueChart } from './DailySalesRevenueChart';
+import { DailyWorkSummaryModal } from './DailyWorkSummaryModal';
 
 interface DashboardViewProps {
   onNavigate: (route: string) => void;
-  onOpenCreateInvoice: () => void;
+  onOpenCreateInvoice: (mode?: 'cash' | 'due' | 'collection') => void;
   onOpenCreateCustomer: () => void;
   onOpenCreateVendor: () => void;
   onOpenCreateProduct: () => void;
@@ -48,6 +49,16 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onOpenCreateAccount
 }) => {
   const { language, t } = useLanguage();
+  const [dataVersion, setDataVersion] = useState(0);
+  const [isDayWorkModalOpen, setIsDayWorkModalOpen] = useState(false);
+
+  useEffect(() => {
+    const handleUpdate = () => {
+      setDataVersion(v => v + 1);
+    };
+    window.addEventListener('erp_database_updated', handleUpdate);
+    return () => window.removeEventListener('erp_database_updated', handleUpdate);
+  }, []);
 
   const [walletFilter, setWalletFilter] = useState<DateFilterType>('This Month');
   const [invoiceFilter, setInvoiceFilter] = useState<DateFilterType>('This Month');
@@ -57,16 +68,19 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const [payableFilter, setPayableFilter] = useState<DateFilterType>('This Month');
   const [activityFilter, setActivityFilter] = useState<DateFilterType>('This Month');
 
-  const metrics = ERPStore.getDashboardMetrics({
-    walletFilter,
-    invoiceFilter,
-    expenseFilter,
-    salesFilter,
-    overdueFilter,
-    payableFilter,
-    activityFilter
-  });
-  const settings = ERPStore.getSettings();
+  const metrics = useMemo(() => {
+    return ERPStore.getDashboardMetrics({
+      walletFilter,
+      invoiceFilter,
+      expenseFilter,
+      salesFilter,
+      overdueFilter,
+      payableFilter,
+      activityFilter
+    });
+  }, [walletFilter, invoiceFilter, expenseFilter, salesFilter, overdueFilter, payableFilter, activityFilter, dataVersion]);
+
+  const settings = useMemo(() => ERPStore.getSettings(), [dataVersion]);
   const symbol = settings.currencySymbol || '৳';
 
   const formatCurrency = (val: number) => {
@@ -118,20 +132,60 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2 relative z-10 w-full sm:w-auto">
+          {/* 1. Cash Sale Button */}
           <motion.button
             whileHover={{ scale: 1.02 }}
             whileTap={{ scale: 0.98 }}
-            onClick={onOpenCreateInvoice}
-            className="flex-1 sm:flex-none px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white rounded-xl text-xs font-bold shadow-md shadow-blue-600/30 flex items-center justify-center gap-1.5 transition-all cursor-pointer"
+            onClick={() => onOpenCreateInvoice('cash')}
+            className="flex-1 sm:flex-none px-3.5 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold shadow-md shadow-emerald-600/30 flex items-center justify-center gap-1.5 transition-all cursor-pointer"
+            title="Instant Cash Sale Invoice"
           >
-            <PlusCircle className="w-4 h-4" />
-            <span>{t('dash.create_invoice', 'Create Invoice')}</span>
+            <DollarSign className="w-4 h-4" />
+            <span>{language === 'BN' ? 'নগদ বিক্রয়' : 'Cash Sale'}</span>
           </motion.button>
+
+          {/* 2. Due / Installment Sale Button */}
+          <motion.button
+            whileHover={{ scale: 1.02 }}
+            whileTap={{ scale: 0.98 }}
+            onClick={() => onOpenCreateInvoice('due')}
+            className="flex-1 sm:flex-none px-3.5 py-2 bg-blue-600 hover:bg-blue-500 text-white rounded-xl text-xs font-bold shadow-md shadow-blue-600/30 flex items-center justify-center gap-1.5 transition-all cursor-pointer"
+            title="Credit / Installment Sale Invoice"
+          >
+            <FileText className="w-4 h-4" />
+            <span>{language === 'BN' ? 'বাকিতে / কিস্তি' : 'Due / EMI Sale'}</span>
+          </motion.button>
+
+          {/* 3. Collect Installment Button */}
+          <motion.button
+            whileHover={{ scale: 1.02 }}
+            whileTap={{ scale: 0.98 }}
+            onClick={() => onOpenCreateInvoice('collection')}
+            className="flex-1 sm:flex-none px-3.5 py-2 bg-purple-600 hover:bg-purple-500 text-white rounded-xl text-xs font-bold shadow-md shadow-purple-600/30 flex items-center justify-center gap-1.5 transition-all cursor-pointer"
+            title="Collect EMI Installment Amount"
+          >
+            <Receipt className="w-4 h-4" />
+            <span>{language === 'BN' ? 'কিস্তি আদায়' : 'Collect EMI'}</span>
+          </motion.button>
+
+          {/* 4. Daily Work Summary Button */}
+          <motion.button
+            whileHover={{ scale: 1.02 }}
+            whileTap={{ scale: 0.98 }}
+            onClick={() => setIsDayWorkModalOpen(true)}
+            className="flex-1 sm:flex-none px-3.5 py-2 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl text-xs font-bold shadow-md shadow-indigo-600/30 flex items-center justify-center gap-1.5 transition-all cursor-pointer"
+            title="View Daily Transactions, Collections, Sales & Day Closing"
+          >
+            <Calendar className="w-4 h-4" />
+            <span>{language === 'BN' ? 'দৈনিক কাজের খতিয়ান' : 'Daily Work'}</span>
+          </motion.button>
+
+          {/* Add Product Button */}
           <motion.button
             whileHover={{ scale: 1.02 }}
             whileTap={{ scale: 0.98 }}
             onClick={onOpenCreateProduct}
-            className="flex-1 sm:flex-none px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-700/80 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer"
+            className="flex-1 sm:flex-none px-3.5 py-2 bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-700/80 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer"
           >
             <Plus className="w-4 h-4" />
             <span>{t('dash.create_product', 'Add Product')}</span>
@@ -286,7 +340,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           <motion.button
             whileHover={{ scale: 1.01 }}
             whileTap={{ scale: 0.98 }}
-            onClick={onOpenCreateInvoice}
+            onClick={() => onOpenCreateInvoice('cash')}
             className="mt-5 w-full py-2 px-3 border border-blue-600 text-blue-600 hover:bg-blue-600 hover:text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-all shadow-2xs cursor-pointer"
           >
             <PlusCircle className="w-4 h-4" /> {t('dash.create_invoice', 'Create an Invoice')}
@@ -791,6 +845,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </table>
         </div>
       </div>
+
+      {/* Daily Full Work & Day Closing Modal */}
+      <DailyWorkSummaryModal
+        isOpen={isDayWorkModalOpen}
+        onClose={() => setIsDayWorkModalOpen(false)}
+        onNavigate={onNavigate}
+        onOpenCreateInvoice={onOpenCreateInvoice}
+      />
     </motion.div>
   );
 };
