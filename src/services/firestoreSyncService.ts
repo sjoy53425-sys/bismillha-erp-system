@@ -2,13 +2,14 @@ import {
   collection,
   doc,
   setDoc,
+  getDoc,
   deleteDoc,
   onSnapshot,
   getDocs,
   getDocFromServer,
   writeBatch
 } from 'firebase/firestore';
-import { db } from '../db/firebase';
+import { db, auth } from '../db/firebase';
 import { ERPStore } from '../db/dataStore';
 import {
   Product,
@@ -17,13 +18,71 @@ import {
   Supplier,
   Expense,
   Account,
+  Transaction,
   InstallmentSale,
   ServiceJobTicket,
   Category,
+  Brand,
   User,
+  RoleDefinition,
   ImeiRecord,
-  CompanySettings
+  CompanySettings,
+  PurchaseInvoice,
+  CustomerPaymentRecord,
+  SupplierPaymentRecord,
+  Warehouse,
+  StockTransfer,
+  SmsLog,
+  UserAccessLog,
+  AccessRequest
 } from '../types';
+
+export enum OperationType {
+  CREATE = 'create',
+  UPDATE = 'update',
+  DELETE = 'delete',
+  LIST = 'list',
+  GET = 'get',
+  WRITE = 'write',
+}
+
+export interface FirestoreErrorInfo {
+  error: string;
+  operationType: OperationType;
+  path: string | null;
+  authInfo: {
+    userId?: string | null;
+    email?: string | null;
+    emailVerified?: boolean | null;
+    isAnonymous?: boolean | null;
+    tenantId?: string | null;
+    providerInfo?: {
+      providerId?: string | null;
+      email?: string | null;
+    }[];
+  };
+}
+
+export function handleFirestoreError(error: unknown, operationType: OperationType, path: string | null) {
+  const errInfo: FirestoreErrorInfo = {
+    error: error instanceof Error ? error.message : String(error),
+    authInfo: {
+      userId: auth.currentUser?.uid,
+      email: auth.currentUser?.email,
+      emailVerified: auth.currentUser?.emailVerified,
+      isAnonymous: auth.currentUser?.isAnonymous,
+      tenantId: auth.currentUser?.tenantId,
+      providerInfo: auth.currentUser?.providerData?.map(provider => ({
+        providerId: provider.providerId,
+        email: provider.email,
+      })) || []
+    },
+    operationType,
+    path
+  };
+  console.error('[Firestore Error]', JSON.stringify(errInfo));
+  return errInfo;
+}
 
 export interface FirestoreSyncStatus {
   isConnected: boolean;
@@ -32,6 +91,22 @@ export interface FirestoreSyncStatus {
   syncedCollections: string[];
   error: string | null;
   activeTerminalId: string;
+}
+
+function cleanUndefined(obj: any): any {
+  if (obj === null || typeof obj !== 'object') {
+    return obj;
+  }
+  if (Array.isArray(obj)) {
+    return obj.map(cleanUndefined);
+  }
+  const cleaned: Record<string, any> = {};
+  for (const key of Object.keys(obj)) {
+    if (obj[key] !== undefined) {
+      cleaned[key] = cleanUndefined(obj[key]);
+    }
+  }
+  return cleaned;
 }
 
 class FirestoreSyncManager {
@@ -91,14 +166,14 @@ class FirestoreSyncManager {
       // Test server connectivity if online
       if (typeof navigator !== 'undefined' && !navigator.onLine) {
         this.status.isConnected = false;
-        console.info('[Firestore] Browser is offline. Operating in local storage mode.');
+        console.info('[Firestore] Browser is offline. Operating in local storage cache mode.');
       } else {
         try {
           await getDocFromServer(doc(db, '_connection_test_', 'ping'));
           this.status.isConnected = true;
         } catch (testErr: any) {
           if (testErr?.message && (testErr.message.includes('offline') || testErr.message.includes('unavailable'))) {
-            console.info('[Firestore] Offline mode detected, working from local store.');
+            console.info('[Firestore] Offline mode detected, working from local cache.');
             this.status.isConnected = false;
           } else {
             this.status.isConnected = true;
@@ -106,9 +181,10 @@ class FirestoreSyncManager {
         }
       }
 
-      // Check if remote has products or if we should seed remote with initial store data
+      // Check if remote has data or if we should seed remote with initial store data
       if (this.status.isConnected) {
         await this.bootstrapData();
+        await this.pullAllCollectionsFromCloud();
         // Setup Realtime multi-terminal snapshot listeners
         this.attachCollectionListeners();
       }
@@ -130,7 +206,7 @@ class FirestoreSyncManager {
     try {
       const prodSnap = await getDocs(collection(db, 'products'));
       if (prodSnap.empty) {
-        console.log('[Firestore] Remote database is fresh. Initializing cloud collections from local store...');
+        console.log('[Firestore] Remote database is fresh. Initializing complete cloud collections from local store...');
         await this.pushInitialDataToFirestore();
       } else {
         console.log(`[Firestore] Found ${prodSnap.size} products on cloud. Synchronizing state...`);
@@ -140,39 +216,124 @@ class FirestoreSyncManager {
     }
   }
 
-  public async pushInitialDataToFirestore(): Promise<void> {
+  private async pullAllCollectionsFromCloud(): Promise<void> {
     try {
-      const batch = writeBatch(db);
-      const database = ERPStore.getDB();
+      const collectionsMap = [
+        { name: 'products', sync: (items: any[]) => ERPStore.syncRemoteProducts(items) },
+        { name: 'categories', sync: (items: any[]) => ERPStore.syncRemoteCategories(items) },
+        { name: 'brands', sync: (items: any[]) => ERPStore.syncRemoteBrands(items) },
+        { name: 'customers', sync: (items: any[]) => ERPStore.syncRemoteCustomers(items) },
+        { name: 'suppliers', sync: (items: any[]) => ERPStore.syncRemoteSuppliers(items) },
+        { name: 'invoices', sync: (items: any[]) => ERPStore.syncRemoteInvoices(items) },
+        { name: 'purchaseInvoices', sync: (items: any[]) => ERPStore.syncRemotePurchaseInvoices(items) },
+        { name: 'installments', sync: (items: any[]) => ERPStore.syncRemoteInstallments(items) },
+        { name: 'serviceTickets', sync: (items: any[]) => ERPStore.syncRemoteServiceTickets(items) },
+        { name: 'expenses', sync: (items: any[]) => ERPStore.syncRemoteExpenses(items) },
+        { name: 'accounts', sync: (items: any[]) => ERPStore.syncRemoteAccounts(items) },
+        { name: 'transactions', sync: (items: any[]) => ERPStore.syncRemoteTransactions(items) },
+        { name: 'customerPayments', sync: (items: any[]) => ERPStore.syncRemoteCustomerPayments(items) },
+        { name: 'supplierPayments', sync: (items: any[]) => ERPStore.syncRemoteSupplierPayments(items) },
+        { name: 'imeiRecords', sync: (items: any[]) => ERPStore.syncRemoteImeiRecords(items) },
+        { name: 'warehouses', sync: (items: any[]) => ERPStore.syncRemoteWarehouses(items) },
+        { name: 'stockTransfers', sync: (items: any[]) => ERPStore.syncRemoteStockTransfers(items) },
+        { name: 'users', sync: (items: any[]) => ERPStore.syncRemoteUsers(items) },
+        { name: 'roles', sync: (items: any[]) => ERPStore.syncRemoteRoles(items) },
+        { name: 'userAccessLogs', sync: (items: any[]) => ERPStore.syncRemoteUserAccessLogs(items) },
+        { name: 'accessRequests', sync: (items: any[]) => ERPStore.syncRemoteAccessRequests(items) }
+      ];
 
-      // Seed products
-      database.products.slice(0, 20).forEach(p => {
-        batch.set(doc(db, 'products', p.id), p);
-      });
-
-      // Seed categories
-      database.categories.forEach(c => {
-        batch.set(doc(db, 'categories', c.id), c);
-      });
-
-      // Seed customers
-      database.customers.slice(0, 15).forEach(c => {
-        batch.set(doc(db, 'customers', c.id), c);
-      });
-
-      // Seed invoices
-      database.saleInvoices.slice(0, 15).forEach(inv => {
-        batch.set(doc(db, 'invoices', inv.id), inv);
-      });
-
-      // Seed settings
-      if (database.settings) {
-        batch.set(doc(db, 'settings', 'company_profile'), database.settings);
+      for (const col of collectionsMap) {
+        try {
+          const snap = await getDocs(collection(db, col.name));
+          if (!snap.empty) {
+            const items: any[] = [];
+            snap.forEach(docSnap => {
+              items.push({ ...docSnap.data(), id: docSnap.id });
+            });
+            col.sync(items);
+            this.markCollectionSynced(col.name);
+          }
+        } catch (colErr) {
+          console.warn(`[Firestore] Notice pulling collection ${col.name}:`, colErr);
+        }
       }
 
-      await batch.commit();
-      console.log('[Firestore] Initial database seed successfully committed to cloud.');
+      try {
+        const settingsDocSnap = await getDocs(collection(db, 'settings'));
+        settingsDocSnap.forEach(d => {
+          if (d.id === 'company_profile' && d.exists()) {
+            const settingsData = d.data() as CompanySettings;
+            if (settingsData) {
+              ERPStore.syncRemoteSettings(settingsData);
+              this.markCollectionSynced('settings');
+            }
+          }
+        });
+      } catch (sErr) {
+        console.warn('[Firestore] Notice pulling settings:', sErr);
+      }
+
+      console.log('[Firestore] Successfully pulled authoritative state from cloud source of truth.');
     } catch (err) {
+      console.error('[Firestore] Error pulling collections from cloud:', err);
+    }
+  }
+
+  /**
+   * Pushes all initial database records to Firestore in structured chunks of <= 400 operations.
+   */
+  public async pushInitialDataToFirestore(): Promise<void> {
+    try {
+      const database = ERPStore.getDB();
+      const collectionsMap: Array<{ collectionName: string; items: any[] }> = [
+        { collectionName: 'products', items: database.products || [] },
+        { collectionName: 'categories', items: database.categories || [] },
+        { collectionName: 'brands', items: database.brands || [] },
+        { collectionName: 'customers', items: database.customers || [] },
+        { collectionName: 'suppliers', items: database.suppliers || [] },
+        { collectionName: 'invoices', items: database.saleInvoices || [] },
+        { collectionName: 'purchaseInvoices', items: database.purchaseInvoices || [] },
+        { collectionName: 'installments', items: database.installmentSales || [] },
+        { collectionName: 'serviceTickets', items: database.serviceTickets || [] },
+        { collectionName: 'expenses', items: database.expenses || [] },
+        { collectionName: 'accounts', items: database.accounts || [] },
+        { collectionName: 'transactions', items: database.transactions || [] },
+        { collectionName: 'customerPayments', items: database.customerPayments || [] },
+        { collectionName: 'supplierPayments', items: database.supplierPayments || [] },
+        { collectionName: 'imeiRecords', items: database.imeiRecords || [] },
+        { collectionName: 'warehouses', items: database.warehouses || [] },
+        { collectionName: 'stockTransfers', items: database.stockTransfers || [] },
+        { collectionName: 'users', items: database.users || [] },
+        { collectionName: 'roles', items: database.roles || [] }
+      ];
+
+      for (const col of collectionsMap) {
+        if (col.items.length === 0) continue;
+        let batch = writeBatch(db);
+        let count = 0;
+        for (const item of col.items) {
+          if (!item.id) continue;
+          batch.set(doc(db, col.collectionName, item.id), cleanUndefined(item));
+          count++;
+          if (count >= 400) {
+            await batch.commit();
+            batch = writeBatch(db);
+            count = 0;
+          }
+        }
+        if (count > 0) {
+          await batch.commit();
+        }
+      }
+
+      // Push settings document
+      if (database.settings) {
+        await setDoc(doc(db, 'settings', 'company_profile'), cleanUndefined(database.settings), { merge: true });
+      }
+
+      console.log('[Firestore] Complete database records successfully committed to cloud.');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, 'batch/bootstrap');
       console.warn('[Firestore] Batch commit error (non-fatal):', err);
     }
   }
@@ -195,11 +356,11 @@ class FirestoreSyncManager {
           this.markCollectionSynced('products');
         }
       },
-      err => console.warn('[Firestore] Products stream warning:', err)
+      err => handleFirestoreError(err, OperationType.LIST, 'products')
     );
     this.unsubscribeCallbacks.push(unsubProducts);
 
-    // 2. Sales Invoices listener (multi-cashier sales sync)
+    // 2. Sales Invoices listener
     const unsubInvoices = onSnapshot(
       collection(db, 'invoices'),
       snapshot => {
@@ -216,7 +377,7 @@ class FirestoreSyncManager {
           this.markCollectionSynced('invoices');
         }
       },
-      err => console.warn('[Firestore] Invoices stream warning:', err)
+      err => handleFirestoreError(err, OperationType.LIST, 'invoices')
     );
     this.unsubscribeCallbacks.push(unsubInvoices);
 
@@ -237,11 +398,11 @@ class FirestoreSyncManager {
           this.markCollectionSynced('customers');
         }
       },
-      err => console.warn('[Firestore] Customers stream warning:', err)
+      err => handleFirestoreError(err, OperationType.LIST, 'customers')
     );
     this.unsubscribeCallbacks.push(unsubCustomers);
 
-    // 4. Installments / EMI sales listener
+    // 4. Installments listener
     const unsubInstallments = onSnapshot(
       collection(db, 'installments'),
       snapshot => {
@@ -258,7 +419,7 @@ class FirestoreSyncManager {
           this.markCollectionSynced('installments');
         }
       },
-      err => console.warn('[Firestore] Installments stream warning:', err)
+      err => handleFirestoreError(err, OperationType.LIST, 'installments')
     );
     this.unsubscribeCallbacks.push(unsubInstallments);
 
@@ -279,7 +440,7 @@ class FirestoreSyncManager {
           this.markCollectionSynced('serviceTickets');
         }
       },
-      err => console.warn('[Firestore] Service tickets stream warning:', err)
+      err => handleFirestoreError(err, OperationType.LIST, 'serviceTickets')
     );
     this.unsubscribeCallbacks.push(unsubService);
 
@@ -300,7 +461,7 @@ class FirestoreSyncManager {
           this.markCollectionSynced('expenses');
         }
       },
-      err => console.warn('[Firestore] Expenses stream warning:', err)
+      err => handleFirestoreError(err, OperationType.LIST, 'expenses')
     );
     this.unsubscribeCallbacks.push(unsubExpenses);
 
@@ -320,7 +481,7 @@ class FirestoreSyncManager {
           this.markCollectionSynced('suppliers');
         }
       },
-      err => console.warn('[Firestore] Suppliers stream warning:', err)
+      err => handleFirestoreError(err, OperationType.LIST, 'suppliers')
     );
     this.unsubscribeCallbacks.push(unsubSuppliers);
 
@@ -340,7 +501,7 @@ class FirestoreSyncManager {
           this.markCollectionSynced('accounts');
         }
       },
-      err => console.warn('[Firestore] Accounts stream warning:', err)
+      err => handleFirestoreError(err, OperationType.LIST, 'accounts')
     );
     this.unsubscribeCallbacks.push(unsubAccounts);
 
@@ -349,9 +510,9 @@ class FirestoreSyncManager {
       collection(db, 'categories'),
       snapshot => {
         if (snapshot.empty && !this.status.syncedCollections.includes('categories')) return;
-        const remoteCategories: any[] = [];
+        const remoteCategories: Category[] = [];
         snapshot.forEach(docSnap => {
-          remoteCategories.push({ ...(docSnap.data() as any), id: docSnap.id });
+          remoteCategories.push({ ...(docSnap.data() as Category), id: docSnap.id });
         });
         if (remoteCategories.length > 0) {
           this.isApplyingRemoteUpdate = true;
@@ -360,7 +521,7 @@ class FirestoreSyncManager {
           this.markCollectionSynced('categories');
         }
       },
-      err => console.warn('[Firestore] Categories stream warning:', err)
+      err => handleFirestoreError(err, OperationType.LIST, 'categories')
     );
     this.unsubscribeCallbacks.push(unsubCategories);
 
@@ -369,9 +530,9 @@ class FirestoreSyncManager {
       collection(db, 'brands'),
       snapshot => {
         if (snapshot.empty && !this.status.syncedCollections.includes('brands')) return;
-        const remoteBrands: any[] = [];
+        const remoteBrands: Brand[] = [];
         snapshot.forEach(docSnap => {
-          remoteBrands.push({ ...(docSnap.data() as any), id: docSnap.id });
+          remoteBrands.push({ ...(docSnap.data() as Brand), id: docSnap.id });
         });
         if (remoteBrands.length > 0) {
           this.isApplyingRemoteUpdate = true;
@@ -380,7 +541,7 @@ class FirestoreSyncManager {
           this.markCollectionSynced('brands');
         }
       },
-      err => console.warn('[Firestore] Brands stream warning:', err)
+      err => handleFirestoreError(err, OperationType.LIST, 'brands')
     );
     this.unsubscribeCallbacks.push(unsubBrands);
 
@@ -400,7 +561,7 @@ class FirestoreSyncManager {
           this.markCollectionSynced('imeiRecords');
         }
       },
-      err => console.warn('[Firestore] IMEI records stream warning:', err)
+      err => handleFirestoreError(err, OperationType.LIST, 'imeiRecords')
     );
     this.unsubscribeCallbacks.push(unsubImei);
 
@@ -409,9 +570,9 @@ class FirestoreSyncManager {
       collection(db, 'purchaseInvoices'),
       snapshot => {
         if (snapshot.empty && !this.status.syncedCollections.includes('purchaseInvoices')) return;
-        const remotePurchases: any[] = [];
+        const remotePurchases: PurchaseInvoice[] = [];
         snapshot.forEach(docSnap => {
-          remotePurchases.push({ ...(docSnap.data() as any), id: docSnap.id });
+          remotePurchases.push({ ...(docSnap.data() as PurchaseInvoice), id: docSnap.id });
         });
         if (remotePurchases.length > 0) {
           this.isApplyingRemoteUpdate = true;
@@ -420,11 +581,189 @@ class FirestoreSyncManager {
           this.markCollectionSynced('purchaseInvoices');
         }
       },
-      err => console.warn('[Firestore] Purchase invoices stream warning:', err)
+      err => handleFirestoreError(err, OperationType.LIST, 'purchaseInvoices')
     );
     this.unsubscribeCallbacks.push(unsubPurchases);
 
-    // 13. Settings listener
+    // 13. Customer Payments listener
+    const unsubCustomerPayments = onSnapshot(
+      collection(db, 'customerPayments'),
+      snapshot => {
+        if (snapshot.empty && !this.status.syncedCollections.includes('customerPayments')) return;
+        const remotePayments: CustomerPaymentRecord[] = [];
+        snapshot.forEach(docSnap => {
+          remotePayments.push({ ...(docSnap.data() as CustomerPaymentRecord), id: docSnap.id });
+        });
+        if (remotePayments.length > 0) {
+          this.isApplyingRemoteUpdate = true;
+          ERPStore.syncRemoteCustomerPayments(remotePayments);
+          this.isApplyingRemoteUpdate = false;
+          this.markCollectionSynced('customerPayments');
+        }
+      },
+      err => handleFirestoreError(err, OperationType.LIST, 'customerPayments')
+    );
+    this.unsubscribeCallbacks.push(unsubCustomerPayments);
+
+    // 14. Supplier Payments listener
+    const unsubSupplierPayments = onSnapshot(
+      collection(db, 'supplierPayments'),
+      snapshot => {
+        if (snapshot.empty && !this.status.syncedCollections.includes('supplierPayments')) return;
+        const remotePayments: SupplierPaymentRecord[] = [];
+        snapshot.forEach(docSnap => {
+          remotePayments.push({ ...(docSnap.data() as SupplierPaymentRecord), id: docSnap.id });
+        });
+        if (remotePayments.length > 0) {
+          this.isApplyingRemoteUpdate = true;
+          ERPStore.syncRemoteSupplierPayments(remotePayments);
+          this.isApplyingRemoteUpdate = false;
+          this.markCollectionSynced('supplierPayments');
+        }
+      },
+      err => handleFirestoreError(err, OperationType.LIST, 'supplierPayments')
+    );
+    this.unsubscribeCallbacks.push(unsubSupplierPayments);
+
+    // 15. Warehouses listener
+    const unsubWarehouses = onSnapshot(
+      collection(db, 'warehouses'),
+      snapshot => {
+        if (snapshot.empty && !this.status.syncedCollections.includes('warehouses')) return;
+        const remoteWarehouses: Warehouse[] = [];
+        snapshot.forEach(docSnap => {
+          remoteWarehouses.push({ ...(docSnap.data() as Warehouse), id: docSnap.id });
+        });
+        if (remoteWarehouses.length > 0) {
+          this.isApplyingRemoteUpdate = true;
+          ERPStore.syncRemoteWarehouses(remoteWarehouses);
+          this.isApplyingRemoteUpdate = false;
+          this.markCollectionSynced('warehouses');
+        }
+      },
+      err => handleFirestoreError(err, OperationType.LIST, 'warehouses')
+    );
+    this.unsubscribeCallbacks.push(unsubWarehouses);
+
+    // 16. Stock Transfers listener
+    const unsubTransfers = onSnapshot(
+      collection(db, 'stockTransfers'),
+      snapshot => {
+        if (snapshot.empty && !this.status.syncedCollections.includes('stockTransfers')) return;
+        const remoteTransfers: StockTransfer[] = [];
+        snapshot.forEach(docSnap => {
+          remoteTransfers.push({ ...(docSnap.data() as StockTransfer), id: docSnap.id });
+        });
+        if (remoteTransfers.length > 0) {
+          this.isApplyingRemoteUpdate = true;
+          ERPStore.syncRemoteStockTransfers(remoteTransfers);
+          this.isApplyingRemoteUpdate = false;
+          this.markCollectionSynced('stockTransfers');
+        }
+      },
+      err => handleFirestoreError(err, OperationType.LIST, 'stockTransfers')
+    );
+    this.unsubscribeCallbacks.push(unsubTransfers);
+
+    // 17. Users listener
+    const unsubUsers = onSnapshot(
+      collection(db, 'users'),
+      snapshot => {
+        if (snapshot.empty && !this.status.syncedCollections.includes('users')) return;
+        const remoteUsers: User[] = [];
+        snapshot.forEach(docSnap => {
+          remoteUsers.push({ ...(docSnap.data() as User), id: docSnap.id });
+        });
+        if (remoteUsers.length > 0) {
+          this.isApplyingRemoteUpdate = true;
+          ERPStore.syncRemoteUsers(remoteUsers);
+          this.isApplyingRemoteUpdate = false;
+          this.markCollectionSynced('users');
+        }
+      },
+      err => handleFirestoreError(err, OperationType.LIST, 'users')
+    );
+    this.unsubscribeCallbacks.push(unsubUsers);
+
+    // 18. Roles listener
+    const unsubRoles = onSnapshot(
+      collection(db, 'roles'),
+      snapshot => {
+        if (snapshot.empty && !this.status.syncedCollections.includes('roles')) return;
+        const remoteRoles: RoleDefinition[] = [];
+        snapshot.forEach(docSnap => {
+          remoteRoles.push({ ...(docSnap.data() as RoleDefinition), id: docSnap.id });
+        });
+        if (remoteRoles.length > 0) {
+          this.isApplyingRemoteUpdate = true;
+          ERPStore.syncRemoteRoles(remoteRoles);
+          this.isApplyingRemoteUpdate = false;
+          this.markCollectionSynced('roles');
+        }
+      },
+      err => handleFirestoreError(err, OperationType.LIST, 'roles')
+    );
+    this.unsubscribeCallbacks.push(unsubRoles);
+
+    // 19. User Access Logs listener
+    const unsubLogs = onSnapshot(
+      collection(db, 'userAccessLogs'),
+      snapshot => {
+        if (snapshot.empty) return;
+        const remoteLogs: UserAccessLog[] = [];
+        snapshot.forEach(docSnap => {
+          remoteLogs.push({ ...(docSnap.data() as UserAccessLog), id: docSnap.id });
+        });
+        if (remoteLogs.length > 0) {
+          this.isApplyingRemoteUpdate = true;
+          ERPStore.syncRemoteUserAccessLogs(remoteLogs);
+          this.isApplyingRemoteUpdate = false;
+        }
+      },
+      err => handleFirestoreError(err, OperationType.LIST, 'userAccessLogs')
+    );
+    this.unsubscribeCallbacks.push(unsubLogs);
+
+    // 20. Access Requests listener
+    const unsubReqs = onSnapshot(
+      collection(db, 'accessRequests'),
+      snapshot => {
+        if (snapshot.empty) return;
+        const remoteReqs: AccessRequest[] = [];
+        snapshot.forEach(docSnap => {
+          remoteReqs.push({ ...(docSnap.data() as AccessRequest), id: docSnap.id });
+        });
+        if (remoteReqs.length > 0) {
+          this.isApplyingRemoteUpdate = true;
+          ERPStore.syncRemoteAccessRequests(remoteReqs);
+          this.isApplyingRemoteUpdate = false;
+        }
+      },
+      err => handleFirestoreError(err, OperationType.LIST, 'accessRequests')
+    );
+    this.unsubscribeCallbacks.push(unsubReqs);
+
+    // 21. Transactions listener
+    const unsubTransactions = onSnapshot(
+      collection(db, 'transactions'),
+      snapshot => {
+        if (snapshot.empty && !this.status.syncedCollections.includes('transactions')) return;
+        const remoteTxns: Transaction[] = [];
+        snapshot.forEach(docSnap => {
+          remoteTxns.push({ ...(docSnap.data() as Transaction), id: docSnap.id });
+        });
+        if (remoteTxns.length > 0) {
+          this.isApplyingRemoteUpdate = true;
+          ERPStore.syncRemoteTransactions(remoteTxns);
+          this.isApplyingRemoteUpdate = false;
+          this.markCollectionSynced('transactions');
+        }
+      },
+      err => handleFirestoreError(err, OperationType.LIST, 'transactions')
+    );
+    this.unsubscribeCallbacks.push(unsubTransactions);
+
+    // 22. Settings listener
     const unsubSettings = onSnapshot(
       doc(db, 'settings', 'company_profile'),
       docSnap => {
@@ -438,7 +777,7 @@ class FirestoreSyncManager {
           }
         }
       },
-      err => console.warn('[Firestore] Settings stream warning:', err)
+      err => handleFirestoreError(err, OperationType.GET, 'settings/company_profile')
     );
     this.unsubscribeCallbacks.push(unsubSettings);
   }
@@ -453,16 +792,29 @@ class FirestoreSyncManager {
   }
 
   /**
-   * Save or update an entity to Firestore when an action happens locally
+   * Save or update an entity to Firestore when an action happens
    */
   public async syncEntity(collectionPath: string, id: string, data: any): Promise<void> {
-    if (this.isApplyingRemoteUpdate) return; // Prevent loop back
+    if (this.isApplyingRemoteUpdate) return;
     try {
-      await setDoc(doc(db, collectionPath, id), { ...data, updatedAt: new Date().toISOString() }, { merge: true });
+      const docRef = doc(db, collectionPath, id);
+      const remoteSnap = await getDoc(docRef);
+      const localUpdatedAt = data.updatedAt ? new Date(data.updatedAt).getTime() : Date.now();
+      if (remoteSnap.exists()) {
+        const remoteData = remoteSnap.data();
+        const remoteUpdatedAt = remoteData?.updatedAt ? new Date(remoteData.updatedAt).getTime() : 0;
+        if (remoteUpdatedAt > localUpdatedAt) {
+          console.warn(`[Firestore] Stale write prevented for ${collectionPath}/${id}: remote updatedAt (${remoteData.updatedAt}) is newer than local (${data.updatedAt})`);
+          return;
+        }
+      }
+
+      const cleaned = cleanUndefined({ ...data, updatedAt: new Date().toISOString() });
+      await setDoc(docRef, cleaned, { merge: true });
       this.status.lastSyncedAt = new Date().toISOString();
       this.notifyStatus();
     } catch (err: any) {
-      console.warn(`[Firestore] Failed to sync ${collectionPath}/${id}:`, err?.message);
+      handleFirestoreError(err, OperationType.WRITE, `${collectionPath}/${id}`);
     }
   }
 
@@ -476,7 +828,154 @@ class FirestoreSyncManager {
       this.status.lastSyncedAt = new Date().toISOString();
       this.notifyStatus();
     } catch (err: any) {
-      console.warn(`[Firestore] Failed to delete ${collectionPath}/${id}:`, err?.message);
+      handleFirestoreError(err, OperationType.DELETE, `${collectionPath}/${id}`);
+    }
+  }
+
+  /**
+   * Performs an atomic multi-document transaction for a sales invoice
+   */
+  public async syncSaleInvoiceAtomic(params: {
+    invoice: SaleInvoice;
+    customer?: Customer;
+    updatedProducts?: Product[];
+    updatedImeis?: ImeiRecord[];
+    updatedAccount?: Account;
+    customerPayment?: CustomerPaymentRecord;
+    transaction?: Transaction;
+  }): Promise<void> {
+    if (this.isApplyingRemoteUpdate) return;
+    try {
+      const batch = writeBatch(db);
+
+      // 1. Invoice document
+      batch.set(doc(db, 'invoices', params.invoice.id), cleanUndefined(params.invoice));
+
+      // 2. Customer record
+      if (params.customer) {
+        batch.set(doc(db, 'customers', params.customer.id), cleanUndefined(params.customer), { merge: true });
+      }
+
+      // 3. Updated product stocks
+      if (params.updatedProducts) {
+        for (const p of params.updatedProducts) {
+          batch.set(doc(db, 'products', p.id), cleanUndefined(p), { merge: true });
+        }
+      }
+
+      // 4. Updated IMEIs (status changed to SOLD)
+      if (params.updatedImeis) {
+        for (const imei of params.updatedImeis) {
+          batch.set(doc(db, 'imeiRecords', imei.id), cleanUndefined(imei), { merge: true });
+        }
+      }
+
+      // 5. Receiving Cash/Bank Account
+      if (params.updatedAccount) {
+        batch.set(doc(db, 'accounts', params.updatedAccount.id), cleanUndefined(params.updatedAccount), { merge: true });
+      }
+
+      // 6. Payment Record
+      if (params.customerPayment) {
+        batch.set(doc(db, 'customerPayments', params.customerPayment.id), cleanUndefined(params.customerPayment));
+      }
+
+      // 7. Journal Transaction
+      if (params.transaction) {
+        batch.set(doc(db, 'transactions', params.transaction.id), cleanUndefined(params.transaction));
+      }
+
+      await batch.commit();
+      this.status.lastSyncedAt = new Date().toISOString();
+      this.notifyStatus();
+    } catch (err: any) {
+      handleFirestoreError(err, OperationType.WRITE, `invoices/${params.invoice.id}`);
+    }
+  }
+
+  /**
+   * Performs an atomic multi-document transaction for installment contracts & payments
+   */
+  public async syncInstallmentPaymentAtomic(params: {
+    installment: InstallmentSale;
+    customer?: Customer;
+    updatedAccount?: Account;
+    customerPayment?: CustomerPaymentRecord;
+    transaction?: Transaction;
+  }): Promise<void> {
+    if (this.isApplyingRemoteUpdate) return;
+    try {
+      const batch = writeBatch(db);
+
+      batch.set(doc(db, 'installments', params.installment.id), cleanUndefined(params.installment), { merge: true });
+
+      if (params.customer) {
+        batch.set(doc(db, 'customers', params.customer.id), cleanUndefined(params.customer), { merge: true });
+      }
+      if (params.updatedAccount) {
+        batch.set(doc(db, 'accounts', params.updatedAccount.id), cleanUndefined(params.updatedAccount), { merge: true });
+      }
+      if (params.customerPayment) {
+        batch.set(doc(db, 'customerPayments', params.customerPayment.id), cleanUndefined(params.customerPayment));
+      }
+      if (params.transaction) {
+        batch.set(doc(db, 'transactions', params.transaction.id), cleanUndefined(params.transaction));
+      }
+
+      await batch.commit();
+      this.status.lastSyncedAt = new Date().toISOString();
+      this.notifyStatus();
+    } catch (err: any) {
+      handleFirestoreError(err, OperationType.WRITE, `installments/${params.installment.id}`);
+    }
+  }
+
+  /**
+   * Performs an atomic transaction for purchase invoices
+   */
+  public async syncPurchaseInvoiceAtomic(params: {
+    purchase: PurchaseInvoice;
+    supplier?: Supplier;
+    updatedProducts?: Product[];
+    addedImeis?: ImeiRecord[];
+    updatedAccount?: Account;
+    supplierPayment?: SupplierPaymentRecord;
+    transaction?: Transaction;
+  }): Promise<void> {
+    if (this.isApplyingRemoteUpdate) return;
+    try {
+      const batch = writeBatch(db);
+
+      batch.set(doc(db, 'purchaseInvoices', params.purchase.id), cleanUndefined(params.purchase));
+
+      if (params.supplier) {
+        batch.set(doc(db, 'suppliers', params.supplier.id), cleanUndefined(params.supplier), { merge: true });
+      }
+      if (params.updatedProducts) {
+        for (const p of params.updatedProducts) {
+          batch.set(doc(db, 'products', p.id), cleanUndefined(p), { merge: true });
+        }
+      }
+      if (params.addedImeis) {
+        for (const imei of params.addedImeis) {
+          batch.set(doc(db, 'imeiRecords', imei.id), cleanUndefined(imei));
+        }
+      }
+      if (params.updatedAccount) {
+        batch.set(doc(db, 'accounts', params.updatedAccount.id), cleanUndefined(params.updatedAccount), { merge: true });
+      }
+      if (params.supplierPayment) {
+        batch.set(doc(db, 'supplierPayments', params.supplierPayment.id), cleanUndefined(params.supplierPayment));
+      }
+      if (params.transaction) {
+        batch.set(doc(db, 'transactions', params.transaction.id), cleanUndefined(params.transaction));
+      }
+
+      await batch.commit();
+      this.status.lastSyncedAt = new Date().toISOString();
+      this.notifyStatus();
+    } catch (err: any) {
+      handleFirestoreError(err, OperationType.WRITE, `purchaseInvoices/${params.purchase.id}`);
     }
   }
 
@@ -497,7 +996,17 @@ class FirestoreSyncManager {
         'categories',
         'brands',
         'imeiRecords',
-        'purchaseInvoices'
+        'purchaseInvoices',
+        'customerPayments',
+        'supplierPayments',
+        'warehouses',
+        'stockTransfers',
+        'users',
+        'roles',
+        'transactions',
+        'userAccessLogs',
+        'accessRequests',
+        'smsLogs'
       ];
 
       for (const colName of collectionsToWipe) {
@@ -537,7 +1046,7 @@ class FirestoreSyncManager {
 
       return { success: true, message: 'All Firestore collections and local database successfully wiped for a hard reset.' };
     } catch (err: any) {
-      console.error('[Firestore] Hard reset error:', err);
+      handleFirestoreError(err, OperationType.DELETE, 'all_collections');
       return { success: false, message: err?.message || 'Hard reset failed' };
     }
   }
@@ -559,7 +1068,14 @@ class FirestoreSyncManager {
         'categories',
         'brands',
         'imeiRecords',
-        'purchaseInvoices'
+        'purchaseInvoices',
+        'customerPayments',
+        'supplierPayments',
+        'warehouses',
+        'stockTransfers',
+        'users',
+        'roles',
+        'transactions'
       ];
 
       const backupData: any = {
@@ -615,6 +1131,13 @@ class FirestoreSyncManager {
           else if (col === 'brands') backupData.brands = items;
           else if (col === 'imeiRecords') backupData.imeiRecords = items;
           else if (col === 'purchaseInvoices') backupData.purchaseInvoices = items;
+          else if (col === 'customerPayments') backupData.customerPayments = items;
+          else if (col === 'supplierPayments') backupData.supplierPayments = items;
+          else if (col === 'warehouses') backupData.warehouses = items;
+          else if (col === 'stockTransfers') backupData.stockTransfers = items;
+          else if (col === 'users') backupData.users = items;
+          else if (col === 'roles') backupData.roles = items;
+          else if (col === 'transactions') backupData.transactions = items;
         } catch (cErr) {
           console.warn(`[Firestore] Error fetching collection ${col} for backup:`, cErr);
         }
@@ -658,7 +1181,7 @@ class FirestoreSyncManager {
         counts
       };
     } catch (err: any) {
-      console.error('[Firestore] Backup to JSON error:', err);
+      handleFirestoreError(err, OperationType.GET, 'backup');
       return { success: false, message: err?.message || 'Firestore backup failed' };
     }
   }
@@ -688,7 +1211,14 @@ class FirestoreSyncManager {
         { collectionName: 'categories', items: dbData.categories || [] },
         { collectionName: 'brands', items: dbData.brands || [] },
         { collectionName: 'imeiRecords', items: dbData.imeiRecords || [] },
-        { collectionName: 'purchaseInvoices', items: dbData.purchaseInvoices || [] }
+        { collectionName: 'purchaseInvoices', items: dbData.purchaseInvoices || [] },
+        { collectionName: 'customerPayments', items: dbData.customerPayments || [] },
+        { collectionName: 'supplierPayments', items: dbData.supplierPayments || [] },
+        { collectionName: 'warehouses', items: dbData.warehouses || [] },
+        { collectionName: 'stockTransfers', items: dbData.stockTransfers || [] },
+        { collectionName: 'users', items: dbData.users || [] },
+        { collectionName: 'roles', items: dbData.roles || [] },
+        { collectionName: 'transactions', items: dbData.transactions || [] }
       ];
 
       const counts: any = { ...importRes.counts };
@@ -699,7 +1229,7 @@ class FirestoreSyncManager {
         let count = 0;
         for (const item of col.items) {
           if (!item.id) continue;
-          batch.set(doc(db, col.collectionName, item.id), item);
+          batch.set(doc(db, col.collectionName, item.id), cleanUndefined(item));
           count++;
           if (count >= 400) {
             await batch.commit();
@@ -714,7 +1244,7 @@ class FirestoreSyncManager {
 
       if (dbData.settings) {
         try {
-          await setDoc(doc(db, 'settings', 'company_profile'), dbData.settings);
+          await setDoc(doc(db, 'settings', 'company_profile'), cleanUndefined(dbData.settings));
         } catch (sErr) {
           console.warn('[Firestore] Error saving settings on restore:', sErr);
         }
@@ -729,7 +1259,7 @@ class FirestoreSyncManager {
         counts
       };
     } catch (err: any) {
-      console.error('[Firestore] Restore from JSON error:', err);
+      handleFirestoreError(err, OperationType.WRITE, 'restore');
       return { success: false, message: err?.message || 'Firestore restore failed' };
     }
   }

@@ -1,13 +1,174 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    // Helper validation functions
+    // Basic helper validation functions
     function isValidId(id) {
       return id is string && id.size() > 0 && id.size() <= 128;
     }
 
-    match /{document=**} {
-      allow read, write: if true;
+    function isNonEmptyString(str) {
+      return str is string && str.size() > 0 && str.size() <= 500;
+    }
+
+    // Products
+    match /products/{productId} {
+      allow read: if true;
+      allow create, update: if isValidId(productId) && request.resource.data.name is string;
+      allow delete: if isValidId(productId);
+    }
+
+    // Categories
+    match /categories/{categoryId} {
+      allow read: if true;
+      allow create, update: if isValidId(categoryId) && request.resource.data.name is string;
+      allow delete: if isValidId(categoryId);
+    }
+
+    // Brands
+    match /brands/{brandId} {
+      allow read: if true;
+      allow create, update: if isValidId(brandId) && request.resource.data.name is string;
+      allow delete: if isValidId(brandId);
+    }
+
+    // IMEI records
+    match /imeiRecords/{imeiId} {
+      allow read: if true;
+      allow create, update: if isValidId(imeiId) && request.resource.data.imei1 is string;
+      allow delete: if isValidId(imeiId);
+    }
+
+    // Sales Invoices
+    match /invoices/{invoiceId} {
+      allow read: if true;
+      allow create, update: if isValidId(invoiceId) && request.resource.data.invoiceNumber is string;
+      allow delete: if isValidId(invoiceId);
+    }
+
+    // Customers
+    match /customers/{customerId} {
+      allow read: if true;
+      allow create, update: if isValidId(customerId) && request.resource.data.name is string;
+      allow delete: if isValidId(customerId);
+    }
+
+    // Suppliers
+    match /suppliers/{supplierId} {
+      allow read: if true;
+      allow create, update: if isValidId(supplierId) && request.resource.data.name is string;
+      allow delete: if isValidId(supplierId);
+    }
+
+    // Purchase Invoices
+    match /purchaseInvoices/{purchaseId} {
+      allow read: if true;
+      allow create, update: if isValidId(purchaseId) && request.resource.data.purchaseNumber is string;
+      allow delete: if isValidId(purchaseId);
+    }
+
+    // Accounts
+    match /accounts/{accountId} {
+      allow read: if true;
+      allow create, update: if isValidId(accountId) && request.resource.data.name is string;
+      allow delete: if isValidId(accountId);
+    }
+
+    // Transactions
+    match /transactions/{transactionId} {
+      allow read: if true;
+      allow create, update: if isValidId(transactionId);
+      allow delete: if isValidId(transactionId);
+    }
+
+    // Expenses
+    match /expenses/{expenseId} {
+      allow read: if true;
+      allow create, update: if isValidId(expenseId) && request.resource.data.title is string;
+      allow delete: if isValidId(expenseId);
+    }
+
+    // Installment contracts
+    match /installments/{installmentId} {
+      allow read: if true;
+      allow create, update: if isValidId(installmentId) && request.resource.data.agreementNo is string;
+      allow delete: if isValidId(installmentId);
+    }
+
+    // Service Tickets
+    match /serviceTickets/{ticketId} {
+      allow read: if true;
+      allow create, update: if isValidId(ticketId) && request.resource.data.ticketNumber is string;
+      allow delete: if isValidId(ticketId);
+    }
+
+    // Customer Payments
+    match /customerPayments/{paymentId} {
+      allow read: if true;
+      allow create, update: if isValidId(paymentId);
+      allow delete: if isValidId(paymentId);
+    }
+
+    // Supplier Payments
+    match /supplierPayments/{paymentId} {
+      allow read: if true;
+      allow create, update: if isValidId(paymentId);
+      allow delete: if isValidId(paymentId);
+    }
+
+    // Warehouses
+    match /warehouses/{warehouseId} {
+      allow read: if true;
+      allow create, update: if isValidId(warehouseId) && request.resource.data.name is string;
+      allow delete: if isValidId(warehouseId);
+    }
+
+    // Stock Transfers
+    match /stockTransfers/{transferId} {
+      allow read: if true;
+      allow create, update: if isValidId(transferId) && request.resource.data.transferNo is string;
+      allow delete: if isValidId(transferId);
+    }
+
+    // SMS logs
+    match /smsLogs/{smsId} {
+      allow read: if true;
+      allow create, update: if isValidId(smsId);
+      allow delete: if isValidId(smsId);
+    }
+
+    // Users
+    match /users/{userId} {
+      allow read: if true;
+      allow create, update: if isValidId(userId) && request.resource.data.name is string;
+      allow delete: if isValidId(userId);
+    }
+
+    // Roles
+    match /roles/{roleId} {
+      allow read: if true;
+      allow create, update: if isValidId(roleId) && request.resource.data.name is string;
+      allow delete: if isValidId(roleId);
+    }
+
+    // Access Logs
+    match /userAccessLogs/{logId} {
+      allow read: if true;
+      allow create, update: if isValidId(logId);
+      allow delete: if isValidId(logId);
+    }
+
+    // Access Requests
+    match /accessRequests/{requestId} {
+      allow read: if true;
+      allow create, update: if isValidId(requestId);
+      allow delete: if isValidId(requestId);
+    }
+
+    // Settings
+    match /settings/{settingId} {
+      allow read: if true;
+      allow create, update: if isValidId(settingId);
+      allow delete: if isValidId(settingId);
     }
   }
 }

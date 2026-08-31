@@ -2,53 +2,182 @@
   "entities": {
     "Product": {
       "title": "Product",
-      "description": "Inventory product item with pricing, category, and stock.",
+      "description": "Inventory product item with pricing, category, brand, and stock.",
       "type": "object",
       "properties": {
         "id": { "type": "string" },
         "name": { "type": "string" },
         "sku": { "type": "string" },
+        "barcode": { "type": "string" },
         "categoryId": { "type": "string" },
         "categoryName": { "type": "string" },
         "brandName": { "type": "string" },
         "sellingPrice": { "type": "number" },
         "purchasePrice": { "type": "number" },
         "stockQuantity": { "type": "number" },
-        "hasImei": { "type": "boolean" }
+        "minStockAlert": { "type": "number" },
+        "hasImei": { "type": "boolean" },
+        "warrantyMonths": { "type": "number" },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
       },
       "required": ["id", "name", "sellingPrice"]
     },
+    "Category": {
+      "title": "Category",
+      "description": "Product category classification.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": "string" },
+        "code": { "type": "string" },
+        "description": { "type": "string" }
+      },
+      "required": ["id", "name"]
+    },
+    "Brand": {
+      "title": "Brand",
+      "description": "Product brand or manufacturer name.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": "string" },
+        "code": { "type": "string" }
+      },
+      "required": ["id", "name"]
+    },
+    "ImeiRecord": {
+      "title": "ImeiRecord",
+      "description": "Individual device IMEI or serial number tracking record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "productId": { "type": "string" },
+        "productName": { "type": "string" },
+        "brandName": { "type": "string" },
+        "imei1": { "type": "string" },
+        "imei2": { "type": "string" },
+        "serialNumber": { "type": "string" },
+        "status": { "type": "string" },
+        "purchasePrice": { "type": "number" },
+        "sellingPrice": { "type": "number" },
+        "saleInvoiceId": { "type": "string" },
+        "saleDate": { "type": "string" },
+        "customerName": { "type": "string" }
+      },
+      "required": ["id", "productId", "imei1", "status"]
+    },
     "SaleInvoice": {
       "title": "SaleInvoice",
-      "description": "Sales invoice record created at POS cashier counters.",
+      "description": "Sales invoice record created at POS cashier counter.",
       "type": "object",
       "properties": {
         "id": { "type": "string" },
         "invoiceNumber": { "type": "string" },
+        "date": { "type": "string" },
         "customerId": { "type": "string" },
         "customerName": { "type": "string" },
+        "customerPhone": { "type": "string" },
         "grandTotal": { "type": "number" },
         "paidAmount": { "type": "number" },
         "dueAmount": { "type": "number" },
+        "paymentStatus": { "type": "string" },
+        "paymentMethod": { "type": "string" },
         "createdAt": { "type": "string" }
       },
       "required": ["id", "invoiceNumber", "grandTotal"]
     },
     "Customer": {
       "title": "Customer",
-      "description": "Retail customer record with credit limits and phone numbers.",
+      "description": "Customer record with credit limit, dues, and contact details.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "customerId": { "type": "string" },
+        "name": { "type": "string" },
+        "phone": { "type": "string" },
+        "email": { "type": "string" },
+        "address": { "type": "string" },
+        "totalSales": { "type": "number" },
+        "totalPaid": { "type": "number" },
+        "totalDue": { "type": "number" },
+        "creditLimit": { "type": "number" },
+        "createdAt": { "type": "string" }
+      },
+      "required": ["id", "name", "phone"]
+    },
+    "Supplier": {
+      "title": "Supplier",
+      "description": "Vendor and supplier directory.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "supplierId": { "type": "string" },
+        "name": { "type": "string" },
+        "phone": { "type": "string" },
+        "company": { "type": "string" },
+        "totalPurchases": { "type": "number" },
+        "totalPaid": { "type": "number" },
+        "totalDue": { "type": "number" }
+      },
+      "required": ["id", "name"]
+    },
+    "PurchaseInvoice": {
+      "title": "PurchaseInvoice",
+      "description": "Inventory goods receipt and purchase bill.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "purchaseNumber": { "type": "string" },
+        "supplierId": { "type": "string" },
+        "supplierName": { "type": "string" },
+        "grandTotal": { "type": "number" },
+        "paidAmount": { "type": "number" },
+        "dueAmount": { "type": "number" }
+      },
+      "required": ["id", "purchaseNumber", "supplierId"]
+    },
+    "Account": {
+      "title": "Account",
+      "description": "Cash box and bank ledger account.",
       "type": "object",
       "properties": {
         "id": { "type": "string" },
         "name": { "type": "string" },
-        "phone": { "type": "string" },
-        "totalDue": { "type": "number" }
+        "accountType": { "type": "string" },
+        "balance": { "type": "number" }
       },
-      "required": ["id", "name", "phone"]
+      "required": ["id", "name"]
+    },
+    "Transaction": {
+      "title": "Transaction",
+      "description": "Double entry journal and payment transaction record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "transactionNumber": { "type": "string" },
+        "accountId": { "type": "string" },
+        "amount": { "type": "number" },
+        "type": { "type": "string" }
+      },
+      "required": ["id", "accountId", "amount"]
+    },
+    "Expense": {
+      "title": "Expense",
+      "description": "Operating expenditure entry.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "expenseNumber": { "type": "string" },
+        "title": { "type": "string" },
+        "amount": { "type": "number" },
+        "category": { "type": "string" }
+      },
+      "required": ["id", "title", "amount"]
     },
     "InstallmentSale": {
       "title": "InstallmentSale",
-      "description": "EMI Hire purchase agreement and repayment schedule.",
+      "description": "Hire purchase / EMI contract agreement.",
       "type": "object",
       "properties": {
         "id": { "type": "string" },
@@ -56,43 +185,237 @@
         "customerId": { "type": "string" },
         "customerName": { "type": "string" },
         "totalPayable": { "type": "number" },
-        "remainingDue": { "type": "number" }
+        "totalPaid": { "type": "number" },
+        "remainingDue": { "type": "number" },
+        "status": { "type": "string" }
       },
       "required": ["id", "agreementNo", "customerId"]
     },
     "ServiceJobTicket": {
       "title": "ServiceJobTicket",
-      "description": "Warranty repair and servicing job card.",
+      "description": "Warranty claim and repair service ticket.",
       "type": "object",
       "properties": {
         "id": { "type": "string" },
         "ticketNumber": { "type": "string" },
         "customerName": { "type": "string" },
-        "status": { "type": "string" }
+        "stage": { "type": "string" }
       },
       "required": ["id", "ticketNumber"]
+    },
+    "CustomerPaymentRecord": {
+      "title": "CustomerPaymentRecord",
+      "description": "Payment receipt collected from customer.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "receiptNumber": { "type": "string" },
+        "customerId": { "type": "string" },
+        "amount": { "type": "number" }
+      },
+      "required": ["id", "customerId", "amount"]
+    },
+    "SupplierPaymentRecord": {
+      "title": "SupplierPaymentRecord",
+      "description": "Payment voucher made to supplier.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "paymentNumber": { "type": "string" },
+        "supplierId": { "type": "string" },
+        "amount": { "type": "number" }
+      },
+      "required": ["id", "supplierId", "amount"]
+    },
+    "Warehouse": {
+      "title": "Warehouse",
+      "description": "Warehouse and stock branch location.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": "string" },
+        "code": { "type": "string" }
+      },
+      "required": ["id", "name"]
+    },
+    "StockTransfer": {
+      "title": "StockTransfer",
+      "description": "Inter-warehouse stock transfer record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "transferNo": { "type": "string" },
+        "fromWarehouseId": { "type": "string" },
+        "toWarehouseId": { "type": "string" },
+        "status": { "type": "string" }
+      },
+      "required": ["id", "transferNo"]
+    },
+    "SmsLog": {
+      "title": "SmsLog",
+      "description": "SMS and WhatsApp message dispatch log.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "recipientPhone": { "type": "string" },
+        "recipientName": { "type": "string" },
+        "content": { "type": "string" }
+      },
+      "required": ["id", "recipientPhone"]
+    },
+    "CompanySettings": {
+      "title": "CompanySettings",
+      "description": "Company profile, logo, invoice terms, and security settings.",
+      "type": "object",
+      "properties": {
+        "companyName": { "type": "string" },
+        "phone": { "type": "string" },
+        "email": { "type": "string" },
+        "address": { "type": "string" }
+      },
+      "required": ["companyName"]
+    },
+    "User": {
+      "title": "User",
+      "description": "ERP system user profile and credentials.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": "string" },
+        "email": { "type": "string" },
+        "role": { "type": "string" },
+        "status": { "type": "string" }
+      },
+      "required": ["id", "name", "role"]
+    },
+    "RoleDefinition": {
+      "title": "RoleDefinition",
+      "description": "System role with module permissions.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": "string" },
+        "status": { "type": "string" }
+      },
+      "required": ["id", "name"]
+    },
+    "UserAccessLog": {
+      "title": "UserAccessLog",
+      "description": "Audit trail log of user authentication and actions.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "userId": { "type": "string" },
+        "action": { "type": "string" },
+        "timestamp": { "type": "string" }
+      },
+      "required": ["id", "userId", "action"]
+    },
+    "AccessRequest": {
+      "title": "AccessRequest",
+      "description": "User permission elevation request.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "userId": { "type": "string" },
+        "moduleRequested": { "type": "string" },
+        "status": { "type": "string" }
+      },
+      "required": ["id", "userId", "moduleRequested"]
     }
   },
   "firestore": {
     "/products/{productId}": {
       "schema": "Product",
-      "description": "Collection of inventory products synchronized across terminals."
+      "description": "Collection of inventory products."
+    },
+    "/categories/{categoryId}": {
+      "schema": "Category",
+      "description": "Collection of product categories."
+    },
+    "/brands/{brandId}": {
+      "schema": "Brand",
+      "description": "Collection of product brands."
+    },
+    "/imeiRecords/{imeiId}": {
+      "schema": "ImeiRecord",
+      "description": "Collection of IMEI and serial number records."
     },
     "/invoices/{invoiceId}": {
       "schema": "SaleInvoice",
-      "description": "Collection of sales invoices generated by cashier terminals."
+      "description": "Collection of sales invoices."
     },
     "/customers/{customerId}": {
       "schema": "Customer",
-      "description": "Collection of customers."
+      "description": "Collection of customer accounts."
+    },
+    "/suppliers/{supplierId}": {
+      "schema": "Supplier",
+      "description": "Collection of vendor suppliers."
+    },
+    "/purchaseInvoices/{purchaseId}": {
+      "schema": "PurchaseInvoice",
+      "description": "Collection of purchase bills."
+    },
+    "/accounts/{accountId}": {
+      "schema": "Account",
+      "description": "Collection of cash and bank accounts."
+    },
+    "/transactions/{transactionId}": {
+      "schema": "Transaction",
+      "description": "Collection of ledger transactions."
+    },
+    "/expenses/{expenseId}": {
+      "schema": "Expense",
+      "description": "Collection of expense vouchers."
     },
     "/installments/{installmentId}": {
       "schema": "InstallmentSale",
-      "description": "Collection of installment EMI contracts."
+      "description": "Collection of hire purchase installment agreements."
     },
     "/serviceTickets/{ticketId}": {
       "schema": "ServiceJobTicket",
       "description": "Collection of warranty service tickets."
+    },
+    "/customerPayments/{paymentId}": {
+      "schema": "CustomerPaymentRecord",
+      "description": "Collection of customer payment records."
+    },
+    "/supplierPayments/{paymentId}": {
+      "schema": "SupplierPaymentRecord",
+      "description": "Collection of supplier payment records."
+    },
+    "/warehouses/{warehouseId}": {
+      "schema": "Warehouse",
+      "description": "Collection of warehouses."
+    },
+    "/stockTransfers/{transferId}": {
+      "schema": "StockTransfer",
+      "description": "Collection of stock transfers."
+    },
+    "/smsLogs/{smsId}": {
+      "schema": "SmsLog",
+      "description": "Collection of SMS & WhatsApp communication logs."
+    },
+    "/users/{userId}": {
+      "schema": "User",
+      "description": "Collection of ERP users."
+    },
+    "/roles/{roleId}": {
+      "schema": "RoleDefinition",
+      "description": "Collection of system role definitions."
+    },
+    "/userAccessLogs/{logId}": {
+      "schema": "UserAccessLog",
+      "description": "Collection of user audit logs."
+    },
+    "/accessRequests/{requestId}": {
+      "schema": "AccessRequest",
+      "description": "Collection of access elevation requests."
+    },
+    "/settings/{settingId}": {
+      "schema": "CompanySettings",
+      "description": "Company profile and system settings document."
     }
   }
 }

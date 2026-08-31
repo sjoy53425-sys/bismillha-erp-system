@@ -3561,6 +3561,7 @@ export class ERPStore {
     db.userAccessLogs.unshift(log);
 
     saveDatabase(db);
+    FirestoreSync.syncEntity('users', newUser.id, newUser);
     return newUser;
   }
 
@@ -3584,6 +3585,7 @@ export class ERPStore {
     }
 
     saveDatabase(db);
+    FirestoreSync.syncEntity('users', updatedUser.id, updatedUser);
     return updatedUser;
   }
 
@@ -3617,6 +3619,7 @@ export class ERPStore {
     db.userAccessLogs.unshift(log);
 
     saveDatabase(db);
+    FirestoreSync.syncEntity('users', target.id, target);
     return target;
   }
 
@@ -3650,6 +3653,7 @@ export class ERPStore {
     }
 
     saveDatabase(db);
+    FirestoreSync.deleteEntity('users', id);
     return true;
   }
 
@@ -3712,6 +3716,7 @@ export class ERPStore {
     }
 
     saveDatabase(db);
+    FirestoreSync.syncEntity('users', user.id, user);
     return user;
   }
 
@@ -3743,6 +3748,7 @@ export class ERPStore {
     db.userAccessLogs.unshift(log);
 
     saveDatabase(db);
+    FirestoreSync.syncEntity('users', user.id, user);
     return user;
   }
 
@@ -3814,6 +3820,7 @@ export class ERPStore {
     db.userAccessLogs.unshift(log);
 
     saveDatabase(db);
+    FirestoreSync.syncEntity('roles', newRole.id, newRole);
     return newRole;
   }
 
@@ -3838,6 +3845,7 @@ export class ERPStore {
       db.users.forEach(u => {
         if (u.role === oldRole.name) {
           u.role = updates.name!;
+          FirestoreSync.syncEntity('users', u.id, u);
         }
       });
     }
@@ -3859,6 +3867,7 @@ export class ERPStore {
     db.userAccessLogs.unshift(log);
 
     saveDatabase(db);
+    FirestoreSync.syncEntity('roles', updatedRole.id, updatedRole);
     return updatedRole;
   }
 
@@ -3894,6 +3903,7 @@ export class ERPStore {
     db.userAccessLogs.unshift(log);
 
     saveDatabase(db);
+    FirestoreSync.syncEntity('roles', target.id, target);
     return target;
   }
 
@@ -3913,6 +3923,7 @@ export class ERPStore {
       db.users.forEach(u => {
         if (u.role === target.name) {
           u.role = fallbackRoleName;
+          FirestoreSync.syncEntity('users', u.id, u);
         }
       });
     }
@@ -3934,6 +3945,7 @@ export class ERPStore {
     db.userAccessLogs.unshift(log);
 
     saveDatabase(db);
+    FirestoreSync.deleteEntity('roles', target.id);
     return true;
   }
 
@@ -4294,76 +4306,133 @@ export class ERPStore {
   static syncRemoteProducts(products: Product[]) {
     this.db.products = products;
     saveDatabase(this.db);
+    window.dispatchEvent(new Event('erp_database_updated'));
   }
 
   static syncRemoteInvoices(invoices: SaleInvoice[]) {
     this.db.saleInvoices = invoices;
     saveDatabase(this.db);
+    window.dispatchEvent(new Event('erp_database_updated'));
   }
 
   static syncRemoteCustomers(customers: Customer[]) {
     this.db.customers = customers;
     saveDatabase(this.db);
+    window.dispatchEvent(new Event('erp_database_updated'));
   }
 
   static syncRemoteInstallments(installments: InstallmentSale[]) {
     this.db.installmentSales = installments;
     saveDatabase(this.db);
+    window.dispatchEvent(new Event('erp_database_updated'));
   }
 
   static syncRemoteServiceTickets(tickets: ServiceJobTicket[]) {
     this.db.serviceTickets = tickets;
     saveDatabase(this.db);
+    window.dispatchEvent(new Event('erp_database_updated'));
   }
 
   static syncRemoteExpenses(expenses: Expense[]) {
     this.db.expenses = expenses;
     saveDatabase(this.db);
+    window.dispatchEvent(new Event('erp_database_updated'));
   }
 
   static syncRemoteSuppliers(suppliers: Supplier[]) {
     this.db.suppliers = suppliers;
     saveDatabase(this.db);
+    window.dispatchEvent(new Event('erp_database_updated'));
   }
 
   static syncRemoteAccounts(accounts: Account[]) {
     this.db.accounts = accounts;
     saveDatabase(this.db);
+    window.dispatchEvent(new Event('erp_database_updated'));
   }
 
   static syncRemoteCategories(categories: Category[]) {
     this.db.categories = categories;
     saveDatabase(this.db);
+    window.dispatchEvent(new Event('erp_database_updated'));
   }
 
   static syncRemoteBrands(brands: any[]) {
     this.db.brands = brands;
     saveDatabase(this.db);
+    window.dispatchEvent(new Event('erp_database_updated'));
   }
 
   static syncRemoteImeiRecords(imeis: ImeiRecord[]) {
     this.db.imeiRecords = imeis;
     saveDatabase(this.db);
+    window.dispatchEvent(new Event('erp_database_updated'));
   }
 
   static syncRemotePurchaseInvoices(invoices: any[]) {
     this.db.purchaseInvoices = invoices;
     saveDatabase(this.db);
+    window.dispatchEvent(new Event('erp_database_updated'));
+  }
+
+  static syncRemoteCustomerPayments(payments: CustomerPaymentRecord[]) {
+    this.db.customerPayments = payments;
+    saveDatabase(this.db);
+    window.dispatchEvent(new Event('erp_database_updated'));
+  }
+
+  static syncRemoteSupplierPayments(payments: SupplierPaymentRecord[]) {
+    this.db.supplierPayments = payments;
+    saveDatabase(this.db);
+    window.dispatchEvent(new Event('erp_database_updated'));
   }
 
   static syncRemoteWarehouses(warehouses: any[]) {
     this.db.warehouses = warehouses;
     saveDatabase(this.db);
+    window.dispatchEvent(new Event('erp_database_updated'));
   }
 
   static syncRemoteStockTransfers(transfers: any[]) {
     this.db.stockTransfers = transfers;
     saveDatabase(this.db);
+    window.dispatchEvent(new Event('erp_database_updated'));
+  }
+
+  static syncRemoteTransactions(transactions: Transaction[]) {
+    this.db.transactions = transactions;
+    saveDatabase(this.db);
+    window.dispatchEvent(new Event('erp_database_updated'));
+  }
+
+  static syncRemoteUsers(users: User[]) {
+    this.db.users = users;
+    saveDatabase(this.db);
+    window.dispatchEvent(new Event('erp_database_updated'));
+  }
+
+  static syncRemoteRoles(roles: RoleDefinition[]) {
+    this.db.roles = roles;
+    saveDatabase(this.db);
+    window.dispatchEvent(new Event('erp_database_updated'));
+  }
+
+  static syncRemoteUserAccessLogs(logs: UserAccessLog[]) {
+    this.db.userAccessLogs = logs;
+    saveDatabase(this.db);
+    window.dispatchEvent(new Event('erp_database_updated'));
+  }
+
+  static syncRemoteAccessRequests(reqs: AccessRequest[]) {
+    this.db.accessRequests = reqs;
+    saveDatabase(this.db);
+    window.dispatchEvent(new Event('erp_database_updated'));
   }
 
   static syncRemoteSettings(settings: CompanySettings) {
     this.db.settings = settings;
     saveDatabase(this.db);
+    window.dispatchEvent(new Event('erp_database_updated'));
   }
 }
 
