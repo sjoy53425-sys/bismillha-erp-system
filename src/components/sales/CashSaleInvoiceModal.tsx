@@ -101,7 +101,7 @@ export const CashSaleInvoiceModal: React.FC<CashSaleInvoiceModalProps> = ({
   }, [isOpen]);
 
   // Handle Customer Selection
-  const handleCustomerChange = (custId: string) => {
+  const handleCustomerChange = async (custId: string) => {
     setSelectedCustomerId(custId);
     if (custId === 'walk-in' || !custId) {
       setIsWalkIn(true);
@@ -119,7 +119,7 @@ export const CashSaleInvoiceModal: React.FC<CashSaleInvoiceModalProps> = ({
     }
   };
 
-  const handlePhoneChange = (phone: string) => {
+  const handlePhoneChange = async (phone: string) => {
     setCustomerPhone(phone);
     if (phone.trim().length >= 6) {
       const existing = customers.find(c => c.phone && c.phone.trim() === phone.trim());
@@ -163,13 +163,13 @@ export const CashSaleInvoiceModal: React.FC<CashSaleInvoiceModalProps> = ({
     setShowProductDropdown(false);
   };
 
-  const updateItem = (index: number, updates: Partial<InvoiceItemState>) => {
+  const updateItem = async (index: number, updates: Partial<InvoiceItemState>) => {
     const updated = [...items];
     updated[index] = { ...updated[index], ...updates };
     setItems(updated);
   };
 
-  const removeItem = (index: number) => {
+  const removeItem = async (index: number) => {
     const updated = items.filter((_, i) => i !== index);
     setItems(updated);
   };
@@ -213,7 +213,7 @@ export const CashSaleInvoiceModal: React.FC<CashSaleInvoiceModalProps> = ({
   }, [products, productSearchQuery]);
 
   // Submission handler
-  const handleSaveInvoice = (andPrint = false, printFormat: 'a4' | 'pos' = 'pos') => {
+  const handleSaveInvoice = async (andPrint = false, printFormat: 'a4' | 'pos' = 'pos') => {
     if (items.length === 0) {
       toast.error(isBN ? 'ত্রুটি' : 'Error', isBN ? 'অনুগ্রহ করে অন্তত একটি পণ্য যোগ করুন' : 'Please add at least one product');
       return;
@@ -253,7 +253,7 @@ export const CashSaleInvoiceModal: React.FC<CashSaleInvoiceModalProps> = ({
         notes: notes.trim()
       };
 
-      const createdInvoice = ERPStore.createInvoice(invoiceData);
+      const createdInvoice = await ERPStore.createInvoice(invoiceData);
 
       toast.success(
         isBN ? 'সফল হয়েছে' : 'Success',

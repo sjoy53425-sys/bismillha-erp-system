@@ -59,6 +59,70 @@ import { ServiceStore } from './stores/serviceStore';
 import { WarehouseStore } from './stores/warehouseStore';
 import { SmsStore } from './stores/smsStore';
 
+const DELETED_IDS_KEY = 'bismillah_erp_deleted_ids';
+function getDeletedIds(): Set<string> {
+  try {
+    const raw = typeof window !== 'undefined' ? localStorage.getItem(DELETED_IDS_KEY) : null;
+    return raw ? new Set(JSON.parse(raw)) : new Set<string>();
+  } catch {
+    return new Set<string>();
+  }
+}
+const deletedIdsSet = getDeletedIds();
+
+export function trackDeletedId(id: string) {
+  if (!id) return;
+  deletedIdsSet.add(id);
+  try {
+    if (typeof window !== 'undefined') {
+      localStorage.setItem(DELETED_IDS_KEY, JSON.stringify(Array.from(deletedIdsSet)));
+    }
+  } catch (e) {
+    console.warn('Failed to track deleted ID', e);
+  }
+}
+
+function mergeCollectionLists<T extends { id: string }>(
+  localList: T[] = [],
+  remoteList: T[] = [],
+  collectionName?: string
+): T[] {
+  if (!remoteList) remoteList = [];
+  if (!localList) localList = [];
+
+  const map = new Map<string, T>();
+
+  // Include local items not in deletedIdsSet
+  for (const item of localList) {
+    if (item && item.id && !deletedIdsSet.has(item.id)) {
+      map.set(item.id, item);
+    }
+  }
+
+  // Merge remote items not in deletedIdsSet
+  for (const remoteItem of remoteList) {
+    if (!remoteItem || !remoteItem.id || deletedIdsSet.has(remoteItem.id)) continue;
+    const existing = map.get(remoteItem.id);
+    if (!existing) {
+      map.set(remoteItem.id, remoteItem);
+    } else {
+      map.set(remoteItem.id, { ...existing, ...remoteItem });
+    }
+  }
+
+  // If collectionName provided, check if any local item is missing from remoteList. If so, sync it to cloud!
+  if (collectionName) {
+    const remoteIdSet = new Set(remoteList.map(r => r?.id).filter(Boolean));
+    for (const item of localList) {
+      if (item && item.id && !deletedIdsSet.has(item.id) && !remoteIdSet.has(item.id)) {
+        FirestoreSync.syncEntity(collectionName, item.id, item);
+      }
+    }
+  }
+
+  return Array.from(map.values());
+}
+
 import {
   initialCompanySettings,
   initialCustomers,
@@ -306,6 +370,12 @@ function syncDatabase(db: ERPDatabase) {
 
   // 5. Initialize Cloud Sync & Backup Credentials if not present
   if (db.settings) {
+    if (db.settings.logoUrl && db.settings.logoUrl.startsWith('data:image/') && db.settings.logoUrl.length > 200000) {
+      db.settings.logoUrl = initialCompanySettings.logoUrl;
+    }
+    if (db.settings.userProfilePicture && db.settings.userProfilePicture.startsWith('data:image/') && db.settings.userProfilePicture.length > 200000) {
+      db.settings.userProfilePicture = initialCompanySettings.userProfilePicture;
+    }
     if (!db.settings.cloudSyncConfig) {
       db.settings.cloudSyncConfig = { ...DEFAULT_CLOUD_SYNC_CONFIG };
     } else if (!db.settings.cloudSyncConfig.encryptionPassword) {
@@ -439,7 +509,7 @@ function flushDatabaseSave(db: ERPDatabase) {
   }
 }
 
-function saveDatabase(db: ERPDatabase, immediate = false) {
+function saveDatabase(db: ERPDatabase, immediate = true) {
   pendingDbToSave = db;
   if (immediate) {
     if (saveDbTimer) {
@@ -594,14 +664,14 @@ export class ERPStore {
     return this.db;
   }
 
-  public static async resetToSeed(syncCloud: boolean = false, emptySlate: boolean = false): Promise<{ success: boolean; counts: any }> {
+  public static resetToSeed(syncCloud: boolean = false, emptySlate: boolean = false): { success: boolean; counts: any } {
     try {
       localStorage.clear();
       sessionStorage.clear();
       try {
-        await idbClear(STORES.SNAPSHOTS);
-        await idbClear(STORES.CLOUD_BUCKET);
-        await idbClear(STORES.KV);
+        idbClear(STORES.SNAPSHOTS).catch(idbErr => console.warn('[ERPStore] IDB clear warning:', idbErr));
+        idbClear(STORES.CLOUD_BUCKET).catch(idbErr => console.warn('[ERPStore] IDB clear warning:', idbErr));
+        idbClear(STORES.KV).catch(idbErr => console.warn('[ERPStore] IDB clear warning:', idbErr));
       } catch (idbErr) {
         console.warn('[ERPStore] IDB clear warning:', idbErr);
       }
@@ -614,7 +684,7 @@ export class ERPStore {
       // If cloud sync is requested, push clean seed/empty data to Firestore
       if (syncCloud) {
         try {
-          await FirestoreSync.pushInitialDataToFirestore();
+          FirestoreSync.pushInitialDataToFirestore();
         } catch (cloudErr) {
           console.warn('[ERPStore] Cloud re-seed warning:', cloudErr);
         }
@@ -644,8 +714,20 @@ export class ERPStore {
     return this.db.settings;
   }
 
-  public static updateSettings(settings: Partial<CompanySettings>) {
-    this.db.settings = { ...this.db.settings, ...settings };
+  public static async updateSettings(settings: Partial<CompanySettings>): Promise<void> {
+    let updated = { ...this.db.settings, ...settings };
+    if (updated.logoUrl && updated.logoUrl.startsWith('data:image/') && updated.logoUrl.length > 200000) {
+      console.warn('[DataStore] Oversized logoUrl truncated to fit Firestore document limits.');
+      updated.logoUrl = initialCompanySettings.logoUrl;
+    }
+    if (updated.userProfilePicture && updated.userProfilePicture.startsWith('data:image/') && updated.userProfilePicture.length > 200000) {
+      console.warn('[DataStore] Oversized userProfilePicture truncated to fit Firestore document limits.');
+      updated.userProfilePicture = initialCompanySettings.userProfilePicture;
+    }
+
+    await FirestoreSync.syncEntity('settings', 'company_profile', updated);
+
+    this.db.settings = updated;
     saveDatabase(this.db);
     window.dispatchEvent(new Event('erp_database_updated'));
   }
@@ -700,7 +782,7 @@ export class ERPStore {
     return `CUST-${maxNum + 1}`;
   }
 
-  public static addCustomer(customer: Omit<Customer, 'id' | 'createdAt' | 'totalSales' | 'totalPaid' | 'totalDue'>): Customer {
+  public static async addCustomer(customer: Omit<Customer, 'id' | 'createdAt' | 'totalSales' | 'totalPaid' | 'totalDue'>): Promise<Customer>  {
     const newCust: Customer = {
       ...customer,
       id: 'cust-' + Date.now(),
@@ -710,13 +792,16 @@ export class ERPStore {
       totalDue: (customer.openingBalanceType === 'Payable (Advance)' ? -(customer.openingBalance || 0) : (customer.openingBalance || 0)),
       createdAt: new Date().toISOString().split('T')[0]
     };
+
+    await FirestoreSync.syncEntity('customers', newCust.id, newCust);
+
     this.db.customers.unshift(newCust);
     saveDatabase(this.db);
-    FirestoreSync.syncEntity('customers', newCust.id, newCust);
+    window.dispatchEvent(new Event('erp_database_updated'));
     return newCust;
   }
 
-  public static updateCustomer(id: string, customerData: Partial<Customer>): Customer | undefined {
+  public static async updateCustomer(id: string, customerData: Partial<Customer>): Promise<Customer | undefined>  {
     const custIndex = this.db.customers.findIndex(c => c.id === id || c.customerId === id);
     if (custIndex === -1) return undefined;
 
@@ -727,31 +812,35 @@ export class ERPStore {
       id: existing.id // preserve immutable ID
     };
 
+    await FirestoreSync.syncEntity('customers', updated.id, updated);
+
     this.db.customers[custIndex] = updated;
     saveDatabase(this.db);
-    FirestoreSync.syncEntity('customers', updated.id, updated);
+    window.dispatchEvent(new Event('erp_database_updated'));
     return updated;
   }
 
-  public static deleteCustomer(id: string): boolean {
+  public static async deleteCustomer(id: string): Promise<boolean> {
     const custIndex = this.db.customers.findIndex(c => c.id === id || c.customerId === id);
     if (custIndex === -1) return false;
 
     const existing = this.db.customers[custIndex];
+
+    await FirestoreSync.deleteEntity('customers', existing.id);
+
     this.db.customers.splice(custIndex, 1);
     saveDatabase(this.db);
-    FirestoreSync.deleteEntity('customers', existing.id);
+    trackDeletedId(existing.id);
+    window.dispatchEvent(new Event('erp_database_updated'));
     return true;
   }
 
-  public static addCustomerDocument(
+  public static async addCustomerDocument(
     customerId: string,
     doc: Omit<import('../types').CustomerDocument, 'id' | 'uploadedAt'>
-  ): import('../types').CustomerDocument | undefined {
+  ): Promise<import('../types').CustomerDocument | undefined> {
     const cust = this.getCustomerById(customerId);
     if (!cust) return undefined;
-
-    if (!cust.documents) cust.documents = [];
 
     const newDoc: import('../types').CustomerDocument = {
       ...doc,
@@ -759,19 +848,29 @@ export class ERPStore {
       uploadedAt: new Date().toISOString().split('T')[0]
     };
 
-    cust.documents.unshift(newDoc);
+    const updatedDocs = [newDoc, ...(cust.documents || [])];
+    const updatedCust = { ...cust, documents: updatedDocs };
+
+    await FirestoreSync.syncEntity('customers', cust.id, updatedCust);
+
+    cust.documents = updatedDocs;
     saveDatabase(this.db);
-    FirestoreSync.syncEntity('customers', cust.id, cust);
+    window.dispatchEvent(new Event('erp_database_updated'));
     return newDoc;
   }
 
-  public static deleteCustomerDocument(customerId: string, documentId: string): boolean {
+  public static async deleteCustomerDocument(customerId: string, documentId: string): Promise<boolean>  {
     const cust = this.getCustomerById(customerId);
     if (!cust || !cust.documents) return false;
 
-    cust.documents = cust.documents.filter(d => d.id !== documentId);
+    const updatedDocs = cust.documents.filter(d => d.id !== documentId);
+    const updatedCust = { ...cust, documents: updatedDocs };
+
+    await FirestoreSync.syncEntity('customers', cust.id, updatedCust);
+
+    cust.documents = updatedDocs;
     saveDatabase(this.db);
-    FirestoreSync.syncEntity('customers', cust.id, cust);
+    window.dispatchEvent(new Event('erp_database_updated'));
     return true;
   }
 
@@ -780,7 +879,7 @@ export class ERPStore {
     return this.db.suppliers;
   }
 
-  public static addSupplier(supplier: Omit<Supplier, 'id' | 'createdAt' | 'totalPurchases' | 'totalPaid' | 'totalDue'>): Supplier {
+  public static async addSupplier(supplier: Omit<Supplier, 'id' | 'createdAt' | 'totalPurchases' | 'totalPaid' | 'totalDue'>): Promise<Supplier>  {
     const newSup: Supplier = {
       ...supplier,
       id: 'sup-' + Date.now(),
@@ -789,9 +888,12 @@ export class ERPStore {
       totalDue: supplier.openingBalance || 0,
       createdAt: new Date().toISOString().split('T')[0]
     };
+
+    await FirestoreSync.syncEntity('suppliers', newSup.id, newSup);
+
     this.db.suppliers.unshift(newSup);
     saveDatabase(this.db);
-    FirestoreSync.syncEntity('suppliers', newSup.id, newSup);
+    window.dispatchEvent(new Event('erp_database_updated'));
     return newSup;
   }
 
@@ -833,54 +935,68 @@ export class ERPStore {
     return this.db.categories;
   }
 
-  public static addCategory(category: Omit<Category, 'id'>): Category {
+  public static async addCategory(category: Omit<Category, 'id'>): Promise<Category>  {
     const newCat: Category = {
       ...category,
       id: 'cat-' + Date.now()
     };
+
+    await FirestoreSync.syncEntity('categories', newCat.id, newCat);
+
     this.db.categories.push(newCat);
     saveDatabase(this.db);
-    FirestoreSync.syncEntity('categories', newCat.id, newCat);
+    window.dispatchEvent(new Event('erp_database_updated'));
     return newCat;
   }
 
-  public static deleteCategory(id: string) {
+  public static async deleteCategory(id: string): Promise<boolean> {
+    await FirestoreSync.deleteEntity('categories', id);
+
     this.db.categories = this.db.categories.filter(c => c.id !== id);
     saveDatabase(this.db);
-    FirestoreSync.deleteEntity('categories', id);
+    trackDeletedId(id);
+    window.dispatchEvent(new Event('erp_database_updated'));
+    return true;
   }
 
   public static getBrands(): Brand[] {
     return this.db.brands;
   }
 
-  public static addProduct(product: Omit<Product, 'id' | 'createdAt'>): Product {
+  public static async addProduct(product: Omit<Product, 'id' | 'createdAt'>): Promise<Product>  {
     const newProd: Product = {
       ...product,
       id: 'prod-' + Date.now(),
       createdAt: new Date().toISOString().split('T')[0]
     };
+
+    await FirestoreSync.syncEntity('products', newProd.id, newProd);
+
     this.db.products.unshift(newProd);
     saveDatabase(this.db);
-    FirestoreSync.syncEntity('products', newProd.id, newProd);
+    window.dispatchEvent(new Event('erp_database_updated'));
     return newProd;
   }
 
-  public static updateProduct(id: string, updates: Partial<Product>): Product | null {
+  public static async updateProduct(id: string, updates: Partial<Product>): Promise<Product | null>  {
     const index = this.db.products.findIndex(p => p.id === id);
     if (index === -1) return null;
-    this.db.products[index] = { ...this.db.products[index], ...updates };
+
+    const updated = { ...this.db.products[index], ...updates };
+
+    await FirestoreSync.syncEntity('products', id, updated);
+
+    this.db.products[index] = updated;
     saveDatabase(this.db);
-    FirestoreSync.syncEntity('products', id, this.db.products[index]);
-    return this.db.products[index];
+    window.dispatchEvent(new Event('erp_database_updated'));
+    return updated;
   }
 
-  public static adjustProductStock(id: string, adjustmentQty: number, reason: string = 'Physical Stock Audit / Direct Inflow'): Product | null {
+  public static async adjustProductStock(id: string, adjustmentQty: number, reason: string = 'Physical Stock Audit / Direct Inflow'): Promise<Product | null> {
     const prod = this.db.products.find(p => p.id === id);
     if (!prod) return null;
-    const oldQty = prod.stockQuantity;
     const newStock = Math.max(0, prod.stockQuantity + adjustmentQty);
-    const updated = this.updateProductStock(id, newStock, reason);
+    const updated = await this.updateProductStock(id, newStock, reason);
     return updated || prod;
   }
 
@@ -947,7 +1063,7 @@ export class ERPStore {
     return this.db.saleInvoices;
   }
 
-  public static createInvoice(invoiceData: {
+  public static async createInvoice(invoiceData: {
     customerId?: string;
     customCustomerId?: string;
     customerName?: string;
@@ -979,17 +1095,18 @@ export class ERPStore {
     monthlyInstallment?: number;
     description?: string;
     notes?: string;
-  }): SaleInvoice {
+  }): Promise<SaleInvoice>  {
     const date = new Date().toISOString().split('T')[0];
     let customer = invoiceData.customerId
       ? this.db.customers.find(c => c.id === invoiceData.customerId || c.customerId === invoiceData.customerId)
       : (invoiceData.customerPhone ? this.db.customers.find(c => c.phone && c.phone === invoiceData.customerPhone) : undefined);
 
-    // Save as new customer if requested or if named customer provided with phone
+    let isNewCustomer = false;
+    let customerToSave: Customer | undefined;
     if (!customer && (invoiceData.saveAsNewCustomer || (invoiceData.customerPhone && invoiceData.customerPhone.length >= 6)) && invoiceData.customerName) {
       const newCustId = `cust-${Date.now()}`;
       const code = invoiceData.customCustomerId || ERPStore.getNextCustomerId();
-      customer = {
+      customerToSave = {
         id: newCustId,
         customerId: code,
         name: invoiceData.customerName,
@@ -1003,15 +1120,20 @@ export class ERPStore {
         totalDue: 0,
         createdAt: date
       };
-      this.db.customers.unshift(customer);
+      isNewCustomer = true;
+    } else if (customer) {
+      customerToSave = { ...customer };
     }
 
-    const finalCustomerName = invoiceData.customerName || (customer ? customer.name : 'Walk-in Customer');
-    const finalCustomerPhone = invoiceData.customerPhone || (customer ? customer.phone : '');
-    const finalCustomerId = customer ? (customer.customerId || customer.id) : (invoiceData.customCustomerId || invoiceData.customerId || 'CUST-WALKIN');
+    const finalCustomerName = invoiceData.customerName || (customerToSave ? customerToSave.name : 'Walk-in Customer');
+    const finalCustomerPhone = invoiceData.customerPhone || (customerToSave ? customerToSave.phone : '');
+    const finalCustomerId = customerToSave ? (customerToSave.customerId || customerToSave.id) : (invoiceData.customCustomerId || invoiceData.customerId || 'CUST-WALKIN');
 
     const invCount = this.db.saleInvoices.length + 1;
     const invoiceNumber = `INV-2026-${String(invCount).padStart(3, '0')}`;
+
+    const updatedProducts: Product[] = [];
+    const updatedImeis: ImeiRecord[] = [];
 
     let subtotal = 0;
     const processedItems = invoiceData.items.map((item, idx) => {
@@ -1019,21 +1141,30 @@ export class ERPStore {
       const lineTotal = (item.quantity * item.unitPrice) - item.discount + item.tax;
       subtotal += lineTotal;
 
-      // Deduct stock
+      // Deduct stock on product copy
       if (prod) {
-        prod.stockQuantity = Math.max(0, prod.stockQuantity - item.quantity);
+        let updatedProd = updatedProducts.find(p => p.id === prod.id);
+        if (!updatedProd) {
+          updatedProd = { ...prod };
+          updatedProducts.push(updatedProd);
+        }
+        updatedProd.stockQuantity = Math.max(0, updatedProd.stockQuantity - item.quantity);
       }
 
-      // Mark IMEI as SOLD if linked
+      // Mark IMEI as SOLD if linked on copy
       if (item.imeiRecordId) {
         const imeiRec = this.db.imeiRecords.find(r => r.id === item.imeiRecordId);
         if (imeiRec) {
-          imeiRec.status = 'SOLD';
-          imeiRec.saleInvoiceId = invoiceNumber;
-          imeiRec.saleDate = date;
-          imeiRec.customerId = finalCustomerId;
-          imeiRec.customerName = finalCustomerName;
-          imeiRec.sellingPrice = item.unitPrice;
+          const updatedImei: ImeiRecord = {
+            ...imeiRec,
+            status: 'SOLD',
+            saleInvoiceId: invoiceNumber,
+            saleDate: date,
+            customerId: finalCustomerId,
+            customerName: finalCustomerName,
+            sellingPrice: item.unitPrice
+          };
+          updatedImeis.push(updatedImei);
         }
       }
 
@@ -1068,7 +1199,7 @@ export class ERPStore {
       customerId: finalCustomerId,
       customerName: finalCustomerName,
       customerPhone: finalCustomerPhone,
-      customerAddress: invoiceData.customerAddress || (customer ? customer.address : ''),
+      customerAddress: invoiceData.customerAddress || (customerToSave ? customerToSave.address : ''),
       guarantor1Name: invoiceData.guarantor1Name,
       guarantor1Phone: invoiceData.guarantor1Phone,
       guarantor1Address: invoiceData.guarantor1Address,
@@ -1094,25 +1225,58 @@ export class ERPStore {
       createdAt: date
     };
 
-    this.db.saleInvoices.unshift(newInvoice);
-
-    // Update Customer stats
-    if (customer) {
-      customer.totalSales += grandTotal;
-      customer.totalPaid += paidAmount;
-      customer.totalDue += dueAmount;
+    if (customerToSave) {
+      customerToSave.totalSales += grandTotal;
+      customerToSave.totalPaid += paidAmount;
+      customerToSave.totalDue += dueAmount;
     }
 
-    // Update Cash/Bank Account if paid
+    let cashAccToSave: Account | undefined;
     if (paidAmount > 0) {
       const cashAcc = this.db.accounts.find(a => a.name.toLowerCase().includes('cash')) || this.db.accounts[0];
       if (cashAcc) {
-        cashAcc.balance += paidAmount;
-        cashAcc.lastTransactionDate = date;
+        cashAccToSave = {
+          ...cashAcc,
+          balance: cashAcc.balance + paidAmount,
+          lastTransactionDate: date
+        };
       }
     }
 
-    // Add Notification
+    // AWAIT Firestore atomic transaction confirmation FIRST
+    await FirestoreSync.syncSaleInvoiceAtomic({
+      invoice: newInvoice,
+      customer: customerToSave || undefined,
+      updatedProducts: updatedProducts.length > 0 ? updatedProducts : undefined,
+      updatedImeis: updatedImeis.length > 0 ? updatedImeis : undefined,
+      updatedAccount: cashAccToSave || undefined
+    });
+
+    // NOW APPLY UPON SERVER SUCCESS
+    if (isNewCustomer && customerToSave) {
+      this.db.customers.unshift(customerToSave);
+    } else if (customerToSave) {
+      const cIdx = this.db.customers.findIndex(c => c.id === customerToSave!.id);
+      if (cIdx !== -1) this.db.customers[cIdx] = customerToSave;
+    }
+
+    this.db.saleInvoices.unshift(newInvoice);
+
+    updatedProducts.forEach(p => {
+      const idx = this.db.products.findIndex(existing => existing.id === p.id);
+      if (idx !== -1) this.db.products[idx] = p;
+    });
+
+    updatedImeis.forEach(im => {
+      const idx = this.db.imeiRecords.findIndex(existing => existing.id === im.id);
+      if (idx !== -1) this.db.imeiRecords[idx] = im;
+    });
+
+    if (cashAccToSave) {
+      const idx = this.db.accounts.findIndex(a => a.id === cashAccToSave!.id);
+      if (idx !== -1) this.db.accounts[idx] = cashAccToSave;
+    }
+
     this.db.notifications.unshift({
       id: 'notif-' + Date.now(),
       title: 'New Sale Invoice',
@@ -1124,50 +1288,105 @@ export class ERPStore {
 
     syncDatabase(this.db);
     saveDatabase(this.db);
-    FirestoreSync.syncEntity('invoices', newInvoice.id, newInvoice);
-    if (customer) {
-      FirestoreSync.syncEntity('customers', customer.id, customer);
-    }
+    window.dispatchEvent(new Event('erp_database_updated'));
+
     return newInvoice;
   }
 
-  public static deleteSaleInvoice(id: string) {
+  public static async deleteSaleInvoice(id: string): Promise<boolean> {
     const invIndex = this.db.saleInvoices.findIndex(i => i.id === id || i.invoiceNumber === id);
-    if (invIndex === -1) return;
+    if (invIndex === -1) return false;
 
     const inv = this.db.saleInvoices[invIndex];
+    const updatedProducts: Product[] = [];
+    const updatedImeis: ImeiRecord[] = [];
+    let cashAccToSave: Account | undefined;
+    let customerToSave: Customer | undefined;
 
     // Restore product stock & IMEI statuses
     inv.items.forEach(item => {
       const prod = this.db.products.find(p => p.id === item.productId);
       if (prod) {
-        prod.stockQuantity += item.quantity;
+        let updatedProd = updatedProducts.find(p => p.id === prod.id);
+        if (!updatedProd) {
+          updatedProd = { ...prod };
+          updatedProducts.push(updatedProd);
+        }
+        updatedProd.stockQuantity += item.quantity;
       }
 
       if (item.imeiRecordId) {
         const imeiRec = this.db.imeiRecords.find(r => r.id === item.imeiRecordId);
         if (imeiRec) {
-          imeiRec.status = 'IN_STOCK';
-          delete imeiRec.saleInvoiceId;
-          delete imeiRec.saleDate;
-          delete imeiRec.customerId;
-          delete imeiRec.customerName;
+          const updatedImei: ImeiRecord = { ...imeiRec, status: 'IN_STOCK' };
+          delete updatedImei.saleInvoiceId;
+          delete updatedImei.saleDate;
+          delete updatedImei.customerId;
+          delete updatedImei.customerName;
+          updatedImeis.push(updatedImei);
         }
       }
     });
+
+    // Revert customer stats
+    const customer = this.db.customers.find(c => c.id === inv.customerId || c.customerId === inv.customerId);
+    if (customer) {
+      customerToSave = {
+        ...customer,
+        totalSales: Math.max(0, (customer.totalSales || 0) - inv.grandTotal),
+        totalPaid: Math.max(0, (customer.totalPaid || 0) - inv.paidAmount),
+        totalDue: Math.max(0, (customer.totalDue || 0) - inv.dueAmount)
+      };
+    }
 
     // Revert cash account if payment was received
     if (inv.paidAmount > 0) {
       const cashAcc = this.db.accounts.find(a => a.name.toLowerCase().includes('cash')) || this.db.accounts[0];
       if (cashAcc) {
-        cashAcc.balance = Math.max(0, cashAcc.balance - inv.paidAmount);
+        cashAccToSave = {
+          ...cashAcc,
+          balance: Math.max(0, cashAcc.balance - inv.paidAmount)
+        };
       }
     }
 
+    // Atomic sync to delete invoice and update restored stock, IMEIs, customer, and account FIRST
+    await FirestoreSync.syncSaleInvoiceDeleteAtomic({
+      invoiceId: inv.id,
+      updatedProducts: updatedProducts.length > 0 ? updatedProducts : undefined,
+      updatedImeis: updatedImeis.length > 0 ? updatedImeis : undefined,
+      updatedAccount: cashAccToSave || undefined,
+      customer: customerToSave || undefined
+    });
+
+    // NOW APPLY TO LOCAL STATE UPON SUCCESS
     this.db.saleInvoices.splice(invIndex, 1);
+
+    updatedProducts.forEach(p => {
+      const idx = this.db.products.findIndex(existing => existing.id === p.id);
+      if (idx !== -1) this.db.products[idx] = p;
+    });
+
+    updatedImeis.forEach(im => {
+      const idx = this.db.imeiRecords.findIndex(existing => existing.id === im.id);
+      if (idx !== -1) this.db.imeiRecords[idx] = im;
+    });
+
+    if (customerToSave) {
+      const cIdx = this.db.customers.findIndex(c => c.id === customerToSave!.id);
+      if (cIdx !== -1) this.db.customers[cIdx] = customerToSave;
+    }
+
+    if (cashAccToSave) {
+      const idx = this.db.accounts.findIndex(a => a.id === cashAccToSave!.id);
+      if (idx !== -1) this.db.accounts[idx] = cashAccToSave;
+    }
+
     syncDatabase(this.db);
     saveDatabase(this.db);
-    FirestoreSync.deleteEntity('invoices', inv.id);
+    trackDeletedId(inv.id);
+    window.dispatchEvent(new Event('erp_database_updated'));
+    return true;
   }
 
   // ================= SALES RETURNS =================
@@ -1175,33 +1394,51 @@ export class ERPStore {
     return this.db.salesReturns || [];
   }
 
-  public static addSalesReturn(returnData: Omit<SalesReturn, 'id' | 'createdAt'>): SalesReturn {
+  public static async addSalesReturn(returnData: Omit<SalesReturn, 'id' | 'createdAt'>): Promise<SalesReturn> {
     const date = new Date().toISOString().split('T')[0];
     const newReturn: SalesReturn = {
       ...returnData,
       id: 'ret-' + Date.now(),
       createdAt: date
     };
+
+    let updatedProd: Product | undefined;
+    const prod = this.db.products.find(p => p.id === returnData.productId);
+    if (prod) {
+      updatedProd = { ...prod, stockQuantity: prod.stockQuantity + returnData.quantity };
+    }
+
+    let updatedImeiRec: ImeiRecord | undefined;
+    if (returnData.imei1) {
+      const im = this.db.imeiRecords.find(r => r.imei1 === returnData.imei1);
+      if (im) {
+        updatedImeiRec = { ...im, status: 'RETURNED' };
+      }
+    }
+
+    await FirestoreSync.syncSalesReturnAtomic({
+      salesReturn: newReturn,
+      updatedProduct: updatedProd || undefined,
+      updatedImei: updatedImeiRec || undefined
+    });
+
     if (!this.db.salesReturns) {
       this.db.salesReturns = [];
     }
     this.db.salesReturns.unshift(newReturn);
 
-    // Restore stock if product exists
-    const prod = this.db.products.find(p => p.id === returnData.productId);
-    if (prod) {
-      prod.stockQuantity += returnData.quantity;
+    if (updatedProd) {
+      const idx = this.db.products.findIndex(p => p.id === updatedProd!.id);
+      if (idx !== -1) this.db.products[idx] = updatedProd;
     }
 
-    // Update IMEI status if provided
-    if (returnData.imei1) {
-      const imeiRec = this.db.imeiRecords.find(r => r.imei1 === returnData.imei1);
-      if (imeiRec) {
-        imeiRec.status = 'RETURNED';
-      }
+    if (updatedImeiRec) {
+      const idx = this.db.imeiRecords.findIndex(r => r.id === updatedImeiRec!.id);
+      if (idx !== -1) this.db.imeiRecords[idx] = updatedImeiRec;
     }
 
     saveDatabase(this.db);
+    window.dispatchEvent(new Event('erp_database_updated'));
     return newReturn;
   }
 
@@ -1210,7 +1447,7 @@ export class ERPStore {
     return this.db.customerPayments || [];
   }
 
-  public static recordCustomerPayment(paymentData: {
+  public static async recordCustomerPayment(paymentData: {
     customerId: string;
     invoiceId?: string;
     paymentType?: 'Installment' | 'Due Collection' | 'Advance' | 'Full Settlement';
@@ -1221,7 +1458,7 @@ export class ERPStore {
     referenceNumber?: string;
     notes?: string;
     date?: string;
-  }): CustomerPaymentRecord {
+  }): Promise<CustomerPaymentRecord> {
     const customer = this.db.customers.find(c => c.id === paymentData.customerId || c.customerId === paymentData.customerId);
     const date = paymentData.date || new Date().toISOString().split('T')[0];
     const recCount = (this.db.customerPayments?.length || 0) + 1;
@@ -1231,54 +1468,55 @@ export class ERPStore {
     // Find linked invoice if provided
     let linkedInvoice: SaleInvoice | undefined;
     if (paymentData.invoiceId) {
-      linkedInvoice = this.db.saleInvoices.find(
+      const inv = this.db.saleInvoices.find(
         i => i.id === paymentData.invoiceId || i.invoiceNumber === paymentData.invoiceId
       );
+      if (inv) linkedInvoice = { ...inv };
     } else if (customer) {
-      // Find oldest invoice with due > 0
-      linkedInvoice = this.db.saleInvoices.find(
+      const inv = this.db.saleInvoices.find(
         i => (i.customerId === customer.id || i.customerId === customer.customerId || i.customerName === customer.name) && (i.dueAmount || 0) > 0
       );
+      if (inv) linkedInvoice = { ...inv };
     }
 
     if (linkedInvoice) {
       linkedInvoice.paidAmount = (linkedInvoice.paidAmount || 0) + paymentData.amount;
       linkedInvoice.dueAmount = Math.max(0, (linkedInvoice.grandTotal || 0) - linkedInvoice.paidAmount);
-      if (linkedInvoice.dueAmount <= 0) {
-        linkedInvoice.paymentStatus = 'Paid';
-      } else {
-        linkedInvoice.paymentStatus = 'Partial';
-      }
+      linkedInvoice.paymentStatus = linkedInvoice.dueAmount <= 0 ? 'Paid' : 'Partial';
     }
 
-    // Update Customer
+    let customerToSave: Customer | undefined;
     if (customer) {
-      customer.totalPaid = (customer.totalPaid || 0) + paymentData.amount;
-      customer.totalDue = Math.max(0, (customer.totalDue || 0) - paymentData.amount);
+      customerToSave = {
+        ...customer,
+        totalPaid: (customer.totalPaid || 0) + paymentData.amount,
+        totalDue: Math.max(0, (customer.totalDue || 0) - paymentData.amount)
+      };
     }
 
-    // Update Receiving Cash/Bank Account balance
+    let accountToSave: Account | undefined;
     if (account) {
-      account.balance += paymentData.amount;
-      account.lastTransactionDate = date;
+      accountToSave = {
+        ...account,
+        balance: account.balance + paymentData.amount,
+        lastTransactionDate: date
+      };
     }
 
-    // Log Transaction in Journal
     const newTx: Transaction = {
       id: 'tx-' + Date.now(),
       transactionNumber: 'TXN-' + Date.now().toString().slice(-6),
       date,
-      accountId: account ? account.id : 'acc-1',
-      accountName: account ? account.name : 'Cash',
+      accountId: accountToSave ? accountToSave.id : 'acc-1',
+      accountName: accountToSave ? accountToSave.name : 'Cash',
       type: 'Invoice Payment',
       amount: paymentData.amount,
-      payeeOrPayer: customer ? customer.name : 'Customer',
+      payeeOrPayer: customerToSave ? customerToSave.name : 'Customer',
       category: 'Accounts Receivable Collection',
       reference: linkedInvoice ? linkedInvoice.invoiceNumber : receiptNumber,
-      description: `${paymentData.paymentType || 'Installment'} payment received from ${customer?.name || 'Customer'}. ${paymentData.notes || ''}`.trim(),
+      description: `${paymentData.paymentType || 'Installment'} payment received from ${customerToSave?.name || 'Customer'}. ${paymentData.notes || ''}`.trim(),
       paymentMethod: paymentData.paymentMethod
     };
-    this.db.transactions.unshift(newTx);
 
     const currentUser = this.getCurrentUser();
     const newRecord: CustomerPaymentRecord = {
@@ -1286,15 +1524,15 @@ export class ERPStore {
       receiptNumber,
       date,
       customerId: paymentData.customerId,
-      customerName: customer ? customer.name : 'Customer',
-      customerPhone: customer ? customer.phone : '',
+      customerName: customerToSave ? customerToSave.name : 'Customer',
+      customerPhone: customerToSave ? customerToSave.phone : '',
       invoiceId: linkedInvoice ? linkedInvoice.id : paymentData.invoiceId,
       invoiceNumber: linkedInvoice ? linkedInvoice.invoiceNumber : undefined,
       paymentType: paymentData.paymentType || (linkedInvoice?.installmentMonths ? 'Installment' : 'Due Collection'),
       amount: paymentData.amount,
       paymentMethod: paymentData.paymentMethod,
-      accountId: account ? account.id : 'acc-1',
-      accountName: account ? account.name : 'Cash in Hand',
+      accountId: accountToSave ? accountToSave.id : 'acc-1',
+      accountName: accountToSave ? accountToSave.name : 'Cash in Hand',
       installmentMonthIndex: paymentData.installmentMonthIndex,
       referenceNumber: paymentData.referenceNumber,
       notes: paymentData.notes,
@@ -1302,14 +1540,40 @@ export class ERPStore {
       createdAt: date
     };
 
+    // AWAIT SERVER WRITE FIRST
+    await FirestoreSync.syncCustomerPaymentAtomic({
+      customerPayment: newRecord,
+      customer: customerToSave || undefined,
+      updatedInvoice: linkedInvoice || undefined,
+      updatedAccount: accountToSave || undefined,
+      transaction: newTx
+    });
+
+    // APPLY TO LOCAL DB UPON SUCCESS
     if (!this.db.customerPayments) this.db.customerPayments = [];
     this.db.customerPayments.unshift(newRecord);
+    if (!this.db.transactions) this.db.transactions = [];
+    this.db.transactions.unshift(newTx);
 
-    // Notification
+    if (customerToSave) {
+      const idx = this.db.customers.findIndex(c => c.id === customerToSave!.id);
+      if (idx !== -1) this.db.customers[idx] = customerToSave;
+    }
+
+    if (linkedInvoice) {
+      const idx = this.db.saleInvoices.findIndex(i => i.id === linkedInvoice!.id);
+      if (idx !== -1) this.db.saleInvoices[idx] = linkedInvoice;
+    }
+
+    if (accountToSave) {
+      const idx = this.db.accounts.findIndex(a => a.id === accountToSave!.id);
+      if (idx !== -1) this.db.accounts[idx] = accountToSave;
+    }
+
     this.db.notifications.unshift({
       id: 'notif-' + Date.now(),
       title: 'Customer Installment / Due Received',
-      message: `Received ৳${paymentData.amount.toLocaleString()} from ${customer?.name || 'Customer'} (${receiptNumber})`,
+      message: `Received ৳${paymentData.amount.toLocaleString()} from ${customerToSave?.name || 'Customer'} (${receiptNumber})`,
       type: 'success',
       date: new Date().toLocaleString(),
       read: false
@@ -1317,36 +1581,80 @@ export class ERPStore {
 
     syncDatabase(this.db);
     saveDatabase(this.db);
+    window.dispatchEvent(new Event('erp_database_updated'));
+
     return newRecord;
   }
 
-  public static deleteCustomerPayment(id: string) {
+  public static async deleteCustomerPayment(id: string): Promise<boolean> {
     const payIndex = this.db.customerPayments.findIndex(p => p.id === id || p.receiptNumber === id);
-    if (payIndex === -1) return;
+    if (payIndex === -1) return false;
 
     const pay = this.db.customerPayments[payIndex];
 
-    // Revert invoice paid/due
+    let invToSave: SaleInvoice | undefined;
     if (pay.invoiceId || pay.invoiceNumber) {
       const inv = this.db.saleInvoices.find(
         i => i.id === pay.invoiceId || i.invoiceNumber === pay.invoiceNumber
       );
       if (inv) {
-        inv.paidAmount = Math.max(0, (inv.paidAmount || 0) - pay.amount);
-        inv.dueAmount = Math.max(0, (inv.grandTotal || 0) - inv.paidAmount);
-        inv.paymentStatus = inv.paidAmount >= inv.grandTotal ? 'Paid' : (inv.paidAmount > 0 ? 'Partial' : 'Unpaid');
+        invToSave = { ...inv };
+        invToSave.paidAmount = Math.max(0, (invToSave.paidAmount || 0) - pay.amount);
+        invToSave.dueAmount = Math.max(0, (invToSave.grandTotal || 0) - invToSave.paidAmount);
+        invToSave.paymentStatus = invToSave.paidAmount >= invToSave.grandTotal ? 'Paid' : (invToSave.paidAmount > 0 ? 'Partial' : 'Unpaid');
       }
     }
 
-    // Revert Account balance
-    const acc = this.db.accounts.find(a => a.id === pay.accountId || a.name === pay.accountName);
-    if (acc) {
-      acc.balance = Math.max(0, acc.balance - pay.amount);
+    let customerToSave: Customer | undefined;
+    if (pay.customerId) {
+      const customer = this.db.customers.find(c => c.id === pay.customerId || c.customerId === pay.customerId);
+      if (customer) {
+        customerToSave = {
+          ...customer,
+          totalPaid: Math.max(0, (customer.totalPaid || 0) - pay.amount),
+          totalDue: (customer.totalDue || 0) + pay.amount
+        };
+      }
     }
 
+    let accToSave: Account | undefined;
+    const acc = this.db.accounts.find(a => a.id === pay.accountId || a.name === pay.accountName);
+    if (acc) {
+      accToSave = {
+        ...acc,
+        balance: Math.max(0, acc.balance - pay.amount)
+      };
+    }
+
+    await FirestoreSync.syncCustomerPaymentDeleteAtomic({
+      paymentId: pay.id,
+      updatedInvoice: invToSave || undefined,
+      customer: customerToSave || undefined,
+      updatedAccount: accToSave || undefined
+    });
+
     this.db.customerPayments.splice(payIndex, 1);
+
+    if (invToSave) {
+      const idx = this.db.saleInvoices.findIndex(i => i.id === invToSave!.id);
+      if (idx !== -1) this.db.saleInvoices[idx] = invToSave;
+    }
+
+    if (customerToSave) {
+      const idx = this.db.customers.findIndex(c => c.id === customerToSave!.id);
+      if (idx !== -1) this.db.customers[idx] = customerToSave;
+    }
+
+    if (accToSave) {
+      const idx = this.db.accounts.findIndex(a => a.id === accToSave!.id);
+      if (idx !== -1) this.db.accounts[idx] = accToSave;
+    }
+
     syncDatabase(this.db);
     saveDatabase(this.db);
+    trackDeletedId(pay.id);
+    window.dispatchEvent(new Event('erp_database_updated'));
+    return true;
   }
 
   // ================= SUPPLIER PAYMENTS / ACCOUNTS PAYABLE =================
@@ -1354,7 +1662,7 @@ export class ERPStore {
     return this.db.supplierPayments || [];
   }
 
-  public static recordSupplierPayment(paymentData: {
+  public static async recordSupplierPayment(paymentData: {
     supplierId: string;
     purchaseInvoiceId?: string;
     paymentType?: 'Bill Payment' | 'Due Clearance' | 'Advance' | 'Partial Payment';
@@ -1364,64 +1672,64 @@ export class ERPStore {
     referenceNumber?: string;
     notes?: string;
     date?: string;
-  }): SupplierPaymentRecord {
+  }): Promise<SupplierPaymentRecord> {
     const supplier = this.db.suppliers.find(s => s.id === paymentData.supplierId || s.supplierId === paymentData.supplierId);
     const date = paymentData.date || new Date().toISOString().split('T')[0];
     const payCount = (this.db.supplierPayments?.length || 0) + 1;
     const paymentNumber = `VPY-2026-${String(payCount).padStart(3, '0')}`;
     const account = this.db.accounts.find(a => a.id === paymentData.accountId) || this.db.accounts[0];
 
-    // Find linked purchase invoice if provided
     let linkedPurchase: PurchaseInvoice | undefined;
     if (paymentData.purchaseInvoiceId) {
-      linkedPurchase = this.db.purchaseInvoices.find(
-        p => p.id === paymentData.purchaseInvoiceId || p.purchaseNumber === paymentData.purchaseInvoiceId
+      const p = this.db.purchaseInvoices.find(
+        pur => pur.id === paymentData.purchaseInvoiceId || pur.purchaseNumber === paymentData.purchaseInvoiceId
       );
+      if (p) linkedPurchase = { ...p };
     } else if (supplier) {
-      // Find oldest purchase with due > 0
-      linkedPurchase = this.db.purchaseInvoices.find(
-        p => (p.supplierId === supplier.id || p.supplierId === supplier.supplierId || p.supplierName === supplier.name) && (p.dueAmount || 0) > 0
+      const p = this.db.purchaseInvoices.find(
+        pur => (pur.supplierId === supplier.id || pur.supplierId === supplier.supplierId || pur.supplierName === supplier.name) && (pur.dueAmount || 0) > 0
       );
+      if (p) linkedPurchase = { ...p };
     }
 
     if (linkedPurchase) {
       linkedPurchase.paidAmount = (linkedPurchase.paidAmount || 0) + paymentData.amount;
       linkedPurchase.dueAmount = Math.max(0, (linkedPurchase.grandTotal || 0) - linkedPurchase.paidAmount);
-      if (linkedPurchase.dueAmount <= 0) {
-        linkedPurchase.paymentStatus = 'Paid';
-      } else {
-        linkedPurchase.paymentStatus = 'Partial';
-      }
+      linkedPurchase.paymentStatus = linkedPurchase.dueAmount <= 0 ? 'Paid' : 'Partial';
     }
 
-    // Update Supplier totals
+    let supplierToSave: Supplier | undefined;
     if (supplier) {
-      supplier.totalPaid = (supplier.totalPaid || 0) + paymentData.amount;
-      supplier.totalDue = Math.max(0, (supplier.totalDue || 0) - paymentData.amount);
+      supplierToSave = {
+        ...supplier,
+        totalPaid: (supplier.totalPaid || 0) + paymentData.amount,
+        totalDue: Math.max(0, (supplier.totalDue || 0) - paymentData.amount)
+      };
     }
 
-    // Deduct from paying Cash/Bank Account balance
+    let accountToSave: Account | undefined;
     if (account) {
-      account.balance = Math.max(0, account.balance - paymentData.amount);
-      account.lastTransactionDate = date;
+      accountToSave = {
+        ...account,
+        balance: Math.max(0, account.balance - paymentData.amount),
+        lastTransactionDate: date
+      };
     }
 
-    // Log Transaction in Journal
     const newTx: Transaction = {
       id: 'tx-' + Date.now(),
       transactionNumber: 'TXN-' + Date.now().toString().slice(-6),
       date,
-      accountId: account ? account.id : 'acc-1',
-      accountName: account ? account.name : 'Cash',
+      accountId: accountToSave ? accountToSave.id : 'acc-1',
+      accountName: accountToSave ? accountToSave.name : 'Cash',
       type: 'Bill Payment',
       amount: paymentData.amount,
-      payeeOrPayer: supplier ? supplier.name : 'Supplier / Vendor',
+      payeeOrPayer: supplierToSave ? supplierToSave.name : 'Supplier / Vendor',
       category: 'Accounts Payable Disbursal',
       reference: linkedPurchase ? linkedPurchase.purchaseNumber : paymentNumber,
-      description: `${paymentData.paymentType || 'Vendor Bill Payment'} paid to ${supplier?.name || 'Vendor'}. ${paymentData.notes || ''}`.trim(),
+      description: `${paymentData.paymentType || 'Vendor Bill Payment'} paid to ${supplierToSave?.name || 'Vendor'}. ${paymentData.notes || ''}`.trim(),
       paymentMethod: paymentData.paymentMethod
     };
-    this.db.transactions.unshift(newTx);
 
     const currentUser = this.getCurrentUser();
     const newRecord: SupplierPaymentRecord = {
@@ -1429,29 +1737,53 @@ export class ERPStore {
       paymentNumber,
       date,
       supplierId: paymentData.supplierId,
-      supplierName: supplier ? supplier.name : 'Vendor',
-      supplierPhone: supplier ? supplier.phone : '',
+      supplierName: supplierToSave ? supplierToSave.name : 'Vendor',
+      supplierPhone: supplierToSave ? supplierToSave.phone : '',
       purchaseInvoiceId: linkedPurchase ? linkedPurchase.id : paymentData.purchaseInvoiceId,
       purchaseInvoiceNumber: linkedPurchase ? linkedPurchase.purchaseNumber : undefined,
       paymentType: paymentData.paymentType || 'Bill Payment',
       amount: paymentData.amount,
       paymentMethod: paymentData.paymentMethod,
-      accountId: account ? account.id : 'acc-1',
-      accountName: account ? account.name : 'Cash in Hand',
+      accountId: accountToSave ? accountToSave.id : 'acc-1',
+      accountName: accountToSave ? accountToSave.name : 'Cash in Hand',
       referenceNumber: paymentData.referenceNumber,
       notes: paymentData.notes,
       paidBy: currentUser?.name || 'Authorized Staff',
       createdAt: date
     };
 
+    await FirestoreSync.syncSupplierPaymentAtomic({
+      supplierPayment: newRecord,
+      supplier: supplierToSave || undefined,
+      updatedPurchase: linkedPurchase || undefined,
+      updatedAccount: accountToSave || undefined,
+      transaction: newTx
+    });
+
     if (!this.db.supplierPayments) this.db.supplierPayments = [];
     this.db.supplierPayments.unshift(newRecord);
+    if (!this.db.transactions) this.db.transactions = [];
+    this.db.transactions.unshift(newTx);
 
-    // Notification
+    if (supplierToSave) {
+      const idx = this.db.suppliers.findIndex(s => s.id === supplierToSave!.id);
+      if (idx !== -1) this.db.suppliers[idx] = supplierToSave;
+    }
+
+    if (linkedPurchase) {
+      const idx = this.db.purchaseInvoices.findIndex(p => p.id === linkedPurchase!.id);
+      if (idx !== -1) this.db.purchaseInvoices[idx] = linkedPurchase;
+    }
+
+    if (accountToSave) {
+      const idx = this.db.accounts.findIndex(a => a.id === accountToSave!.id);
+      if (idx !== -1) this.db.accounts[idx] = accountToSave;
+    }
+
     this.db.notifications.unshift({
       id: 'notif-' + Date.now(),
       title: 'Supplier Payment Disbursed',
-      message: `Disbursed ৳${paymentData.amount.toLocaleString()} to ${supplier?.name || 'Vendor'} (${paymentNumber})`,
+      message: `Disbursed ৳${paymentData.amount.toLocaleString()} to ${supplierToSave?.name || 'Vendor'} (${paymentNumber})`,
       type: 'info',
       date: new Date().toLocaleString(),
       read: false
@@ -1459,36 +1791,80 @@ export class ERPStore {
 
     syncDatabase(this.db);
     saveDatabase(this.db);
+    window.dispatchEvent(new Event('erp_database_updated'));
+
     return newRecord;
   }
 
-  public static deleteSupplierPayment(id: string) {
+  public static async deleteSupplierPayment(id: string): Promise<boolean> {
     const payIndex = this.db.supplierPayments.findIndex(p => p.id === id || p.paymentNumber === id);
-    if (payIndex === -1) return;
+    if (payIndex === -1) return false;
 
     const pay = this.db.supplierPayments[payIndex];
 
-    // Revert purchase bill paid/due
+    let purToSave: PurchaseInvoice | undefined;
     if (pay.purchaseInvoiceId || pay.purchaseInvoiceNumber) {
       const pur = this.db.purchaseInvoices.find(
         p => p.id === pay.purchaseInvoiceId || p.purchaseNumber === pay.purchaseInvoiceNumber
       );
       if (pur) {
-        pur.paidAmount = Math.max(0, (pur.paidAmount || 0) - pay.amount);
-        pur.dueAmount = Math.max(0, (pur.grandTotal || 0) - pur.paidAmount);
-        pur.paymentStatus = pur.paidAmount >= pur.grandTotal ? 'Paid' : (pur.paidAmount > 0 ? 'Partial' : 'Unpaid');
+        purToSave = { ...pur };
+        purToSave.paidAmount = Math.max(0, (purToSave.paidAmount || 0) - pay.amount);
+        purToSave.dueAmount = Math.max(0, (purToSave.grandTotal || 0) - purToSave.paidAmount);
+        purToSave.paymentStatus = purToSave.paidAmount >= purToSave.grandTotal ? 'Paid' : (purToSave.paidAmount > 0 ? 'Partial' : 'Unpaid');
       }
     }
 
-    // Revert Account balance
-    const acc = this.db.accounts.find(a => a.id === pay.accountId || a.name === pay.accountName);
-    if (acc) {
-      acc.balance += pay.amount;
+    let supplierToSave: Supplier | undefined;
+    if (pay.supplierId) {
+      const supplier = this.db.suppliers.find(s => s.id === pay.supplierId);
+      if (supplier) {
+        supplierToSave = {
+          ...supplier,
+          totalPaid: Math.max(0, (supplier.totalPaid || 0) - pay.amount),
+          totalDue: (supplier.totalDue || 0) + pay.amount
+        };
+      }
     }
 
+    let accToSave: Account | undefined;
+    const acc = this.db.accounts.find(a => a.id === pay.accountId || a.name === pay.accountName);
+    if (acc) {
+      accToSave = {
+        ...acc,
+        balance: acc.balance + pay.amount
+      };
+    }
+
+    await FirestoreSync.syncSupplierPaymentDeleteAtomic({
+      paymentId: pay.id,
+      updatedPurchase: purToSave || undefined,
+      supplier: supplierToSave || undefined,
+      updatedAccount: accToSave || undefined
+    });
+
     this.db.supplierPayments.splice(payIndex, 1);
+
+    if (purToSave) {
+      const idx = this.db.purchaseInvoices.findIndex(p => p.id === purToSave!.id);
+      if (idx !== -1) this.db.purchaseInvoices[idx] = purToSave;
+    }
+
+    if (supplierToSave) {
+      const idx = this.db.suppliers.findIndex(s => s.id === supplierToSave!.id);
+      if (idx !== -1) this.db.suppliers[idx] = supplierToSave;
+    }
+
+    if (accToSave) {
+      const idx = this.db.accounts.findIndex(a => a.id === accToSave!.id);
+      if (idx !== -1) this.db.accounts[idx] = accToSave;
+    }
+
     syncDatabase(this.db);
     saveDatabase(this.db);
+    trackDeletedId(pay.id);
+    window.dispatchEvent(new Event('erp_database_updated'));
+    return true;
   }
 
   // ================= PURCHASES =================
@@ -1496,7 +1872,7 @@ export class ERPStore {
     return this.db.purchaseInvoices;
   }
 
-  public static createPurchase(purchaseData: {
+  public static async createPurchase(purchaseData: {
     supplierId: string;
     warehouse: string;
     items: {
@@ -1512,11 +1888,14 @@ export class ERPStore {
     paidAmount: number;
     paymentMethod: any;
     notes?: string;
-  }): PurchaseInvoice {
+  }): Promise<PurchaseInvoice> {
     const supplier = this.db.suppliers.find(s => s.id === purchaseData.supplierId);
     const date = new Date().toISOString().split('T')[0];
     const purCount = this.db.purchaseInvoices.length + 1;
     const purchaseNumber = `PUR-2026-${String(purCount).padStart(3, '0')}`;
+
+    const updatedProducts: Product[] = [];
+    const addedImeis: ImeiRecord[] = [];
 
     let subtotal = 0;
     const processedItems = purchaseData.items.map((item, idx) => {
@@ -1524,12 +1903,15 @@ export class ERPStore {
       const lineTotal = (item.quantity * item.unitCost) - item.discount + item.tax;
       subtotal += lineTotal;
 
-      // Increase Product Stock
       if (prod) {
-        prod.stockQuantity += item.quantity;
+        let updatedProd = updatedProducts.find(p => p.id === prod.id);
+        if (!updatedProd) {
+          updatedProd = { ...prod };
+          updatedProducts.push(updatedProd);
+        }
+        updatedProd.stockQuantity += item.quantity;
       }
 
-      // Create IMEI records if provided
       if (item.imeis && item.imeis.length > 0) {
         item.imeis.forEach((im, imIdx) => {
           const newImeiRec: ImeiRecord = {
@@ -1552,7 +1934,7 @@ export class ERPStore {
             purchaseDate: date,
             warrantyMonths: prod?.warrantyMonths || 12
           };
-          this.db.imeiRecords.unshift(newImeiRec);
+          addedImeis.push(newImeiRec);
         });
       }
 
@@ -1600,62 +1982,158 @@ export class ERPStore {
       createdAt: date
     };
 
-    this.db.purchaseInvoices.unshift(newPurchase);
-
-    // Update Supplier stats
+    let supplierToSave: Supplier | undefined;
     if (supplier) {
-      supplier.totalPurchases += grandTotal;
-      supplier.totalPaid += paidAmount;
-      supplier.totalDue += dueAmount;
+      supplierToSave = {
+        ...supplier,
+        totalPurchases: supplier.totalPurchases + grandTotal,
+        totalPaid: supplier.totalPaid + paidAmount,
+        totalDue: supplier.totalDue + dueAmount
+      };
     }
 
-    // Deduct Cash/Bank if paid
+    let cashAccToSave: Account | undefined;
     if (paidAmount > 0) {
       const cashAcc = this.db.accounts.find(a => a.name.toLowerCase().includes('cash')) || this.db.accounts[0];
       if (cashAcc) {
-        cashAcc.balance = Math.max(0, cashAcc.balance - paidAmount);
-        cashAcc.lastTransactionDate = date;
+        cashAccToSave = {
+          ...cashAcc,
+          balance: Math.max(0, cashAcc.balance - paidAmount),
+          lastTransactionDate: date
+        };
       }
+    }
+
+    // AWAIT SERVER TRANSACTION CONFIRMATION FIRST
+    await FirestoreSync.syncPurchaseInvoiceAtomic({
+      purchase: newPurchase,
+      supplier: supplierToSave || undefined,
+      updatedProducts: updatedProducts.length > 0 ? updatedProducts : undefined,
+      addedImeis: addedImeis.length > 0 ? addedImeis : undefined,
+      updatedAccount: cashAccToSave || undefined
+    });
+
+    // NOW APPLY TO LOCAL STATE UPON SUCCESS
+    this.db.purchaseInvoices.unshift(newPurchase);
+
+    if (addedImeis.length > 0) {
+      if (!this.db.imeiRecords) this.db.imeiRecords = [];
+      this.db.imeiRecords.unshift(...addedImeis);
+    }
+
+    updatedProducts.forEach(p => {
+      const idx = this.db.products.findIndex(existing => existing.id === p.id);
+      if (idx !== -1) this.db.products[idx] = p;
+    });
+
+    if (supplierToSave) {
+      const idx = this.db.suppliers.findIndex(s => s.id === supplierToSave!.id);
+      if (idx !== -1) this.db.suppliers[idx] = supplierToSave;
+    }
+
+    if (cashAccToSave) {
+      const idx = this.db.accounts.findIndex(a => a.id === cashAccToSave!.id);
+      if (idx !== -1) this.db.accounts[idx] = cashAccToSave;
     }
 
     syncDatabase(this.db);
     saveDatabase(this.db);
+    window.dispatchEvent(new Event('erp_database_updated'));
+
     return newPurchase;
   }
 
-  public static deletePurchaseInvoice(id: string) {
+  public static async deletePurchaseInvoice(id: string): Promise<boolean> {
     const purIndex = this.db.purchaseInvoices.findIndex(p => p.id === id || p.purchaseNumber === id);
-    if (purIndex === -1) return;
+    if (purIndex === -1) return false;
 
     const pur = this.db.purchaseInvoices[purIndex];
+    const updatedProducts: Product[] = [];
+    const deletedImeiIds: string[] = [];
+    let cashAccToSave: Account | undefined;
+    let supplierToSave: Supplier | undefined;
 
     // Revert product stock
     pur.items.forEach(item => {
       const prod = this.db.products.find(p => p.id === item.productId);
       if (prod) {
-        prod.stockQuantity = Math.max(0, prod.stockQuantity - item.quantity);
+        let updatedProd = updatedProducts.find(p => p.id === prod.id);
+        if (!updatedProd) {
+          updatedProd = { ...prod };
+          updatedProducts.push(updatedProd);
+        }
+        updatedProd.stockQuantity = Math.max(0, updatedProd.stockQuantity - item.quantity);
       }
     });
 
-    // Remove or detach associated IN_STOCK IMEI records created by this purchase bill
-    this.db.imeiRecords = this.db.imeiRecords.filter(im => {
+    // Identify IN_STOCK IMEI records created by this purchase bill
+    this.db.imeiRecords.forEach(im => {
       if (im.purchaseInvoiceId === pur.purchaseNumber || im.purchaseInvoiceId === pur.id) {
-        return im.status !== 'IN_STOCK';
+        if (im.status === 'IN_STOCK') {
+          deletedImeiIds.push(im.id);
+        }
       }
-      return true;
     });
+
+    // Revert supplier stats
+    const supplier = this.db.suppliers.find(s => s.id === pur.supplierId || s.supplierId === pur.supplierId);
+    if (supplier) {
+      supplierToSave = {
+        ...supplier,
+        totalPurchases: Math.max(0, (supplier.totalPurchases || 0) - pur.grandTotal),
+        totalPaid: Math.max(0, (supplier.totalPaid || 0) - pur.paidAmount),
+        totalDue: Math.max(0, (supplier.totalDue || 0) - pur.dueAmount)
+      };
+    }
 
     // Restore cash account if payment was disbursed
     if (pur.paidAmount > 0) {
       const cashAcc = this.db.accounts.find(a => a.name.toLowerCase().includes('cash')) || this.db.accounts[0];
       if (cashAcc) {
-        cashAcc.balance += pur.paidAmount;
+        cashAccToSave = {
+          ...cashAcc,
+          balance: cashAcc.balance + pur.paidAmount
+        };
       }
     }
 
+    // AWAIT SERVER WRITE FIRST
+    await FirestoreSync.syncPurchaseInvoiceDeleteAtomic({
+      purchaseId: pur.id,
+      supplier: supplierToSave || undefined,
+      updatedProducts: updatedProducts.length > 0 ? updatedProducts : undefined,
+      deletedImeiIds: deletedImeiIds.length > 0 ? deletedImeiIds : undefined,
+      updatedAccount: cashAccToSave || undefined
+    });
+
+    // NOW APPLY TO LOCAL DB UPON SUCCESS
     this.db.purchaseInvoices.splice(purIndex, 1);
+
+    if (deletedImeiIds.length > 0) {
+      deletedImeiIds.forEach(id => trackDeletedId(id));
+      this.db.imeiRecords = this.db.imeiRecords.filter(im => !deletedImeiIds.includes(im.id));
+    }
+
+    updatedProducts.forEach(p => {
+      const idx = this.db.products.findIndex(existing => existing.id === p.id);
+      if (idx !== -1) this.db.products[idx] = p;
+    });
+
+    if (supplierToSave) {
+      const idx = this.db.suppliers.findIndex(s => s.id === supplierToSave!.id);
+      if (idx !== -1) this.db.suppliers[idx] = supplierToSave;
+    }
+
+    if (cashAccToSave) {
+      const idx = this.db.accounts.findIndex(a => a.id === cashAccToSave!.id);
+      if (idx !== -1) this.db.accounts[idx] = cashAccToSave;
+    }
+
     syncDatabase(this.db);
     saveDatabase(this.db);
+    trackDeletedId(pur.id);
+    window.dispatchEvent(new Event('erp_database_updated'));
+    return true;
   }
 
   public static deleteSupplier(id: string) {
@@ -1664,6 +2142,7 @@ export class ERPStore {
     syncDatabase(this.db);
     saveDatabase(this.db);
     if (sup) {
+      trackDeletedId(sup.id);
       FirestoreSync.deleteEntity('suppliers', sup.id);
     }
   }
@@ -1673,6 +2152,7 @@ export class ERPStore {
     this.db.imeiRecords = this.db.imeiRecords.filter(im => im.productId !== id);
     syncDatabase(this.db);
     saveDatabase(this.db);
+    trackDeletedId(id);
     FirestoreSync.deleteEntity('products', id);
   }
 
@@ -1701,7 +2181,7 @@ export class ERPStore {
     description: string;
     paymentMethod: any;
     payee?: string;
-  }): Expense {
+  }): Expense  {
     const date = new Date().toISOString().split('T')[0];
     const expCount = this.db.expenses.length + 1;
     const expenseNumber = `EXP-2026-${String(expCount).padStart(3, '0')}`;
@@ -1730,7 +2210,10 @@ export class ERPStore {
     }
 
     saveDatabase(this.db);
-    FirestoreSync.syncEntity('expenses', newExpense.id, newExpense);
+    FirestoreSync.syncExpenseAtomic({
+      expense: newExpense,
+      updatedAccount: account || undefined
+    });
     return newExpense;
   }
 
@@ -1739,7 +2222,7 @@ export class ERPStore {
     return this.db.accounts;
   }
 
-  public static addAccount(acc: Omit<Account, 'id'>): Account {
+  public static addAccount(acc: Omit<Account, 'id'>): Account  {
     const accNumber = acc.accountNumber || String(1000 + this.db.accounts.length + 1);
     const newAcc: Account = {
       ...acc,
@@ -1748,6 +2231,7 @@ export class ERPStore {
     };
     this.db.accounts.push(newAcc);
     saveDatabase(this.db);
+    FirestoreSync.syncEntity('accounts', newAcc.id, newAcc);
     return newAcc;
   }
 
@@ -1808,7 +2292,7 @@ export class ERPStore {
     return combined.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
   }
 
-  public static addTransaction(tx: Omit<Transaction, 'id' | 'transactionNumber'>): Transaction {
+  public static addTransaction(tx: Omit<Transaction, 'id' | 'transactionNumber'>): Transaction  {
     const date = tx.date || new Date().toISOString().split('T')[0];
     const txCount = (this.db.transactions?.length || 0) + 1;
     const transactionNumber = `JV-2026-${String(txCount).padStart(3, '0')}`;
@@ -1838,6 +2322,7 @@ export class ERPStore {
     }
 
     saveDatabase(this.db);
+    FirestoreSync.syncEntity('transactions', newTx.id, newTx);
     return newTx;
   }
 
@@ -1868,7 +2353,7 @@ export class ERPStore {
 
     if (!this.db.transactions) this.db.transactions = [];
 
-    this.db.transactions.unshift({
+    const newTx: Transaction = {
       id: 'tx-' + Date.now(),
       transactionNumber: txNumber,
       date,
@@ -1881,9 +2366,16 @@ export class ERPStore {
       reference: data.reference || txNumber,
       description: data.description || `Transferred ৳${data.amount.toLocaleString()} from ${fromAcc.name} to ${toAcc.name}`,
       paymentMethod: 'Bank Transfer'
-    });
+    };
+
+    this.db.transactions.unshift(newTx);
 
     saveDatabase(this.db);
+    FirestoreSync.syncTransferFundsAtomic({
+      fromAccount: fromAcc,
+      toAccount: toAcc,
+      transaction: newTx
+    });
     return true;
   }
 
@@ -1900,6 +2392,7 @@ export class ERPStore {
     };
     this.db.leads.unshift(newLead);
     saveDatabase(this.db);
+    FirestoreSync.syncEntity('leads', newLead.id, newLead);
     return newLead;
   }
 
@@ -1908,6 +2401,7 @@ export class ERPStore {
     if (lead) {
       lead.status = status;
       saveDatabase(this.db);
+      FirestoreSync.syncEntity('leads', lead.id, lead);
     }
   }
 
@@ -2752,7 +3246,7 @@ export class ERPStore {
   }
 
   // ================= 4. PRODUCT & INVENTORY STOCK MANAGEMENT =================
-  public static updateProductStock(productId: string, newStock: number, reason: string = 'Stock adjustment'): Product | undefined {
+  public static updateProductStock(productId: string, newStock: number, reason: string = 'Stock adjustment'): Product | undefined  {
     const db = this.db;
     const prod = (db.products || []).find(p => p.id === productId);
     if (!prod) return undefined;
@@ -3007,7 +3501,7 @@ export class ERPStore {
 
   public static async testCloudBucketConnection(): Promise<{ success: boolean; message: string; latencyMs: number }> {
     const config = this.getCloudSyncConfig();
-    return CloudSyncService.testConnection(config);
+    return await CloudSyncService.testConnection(config);
   }
 
   public static async uploadEncryptedSnapshotToCloud(
@@ -3092,7 +3586,7 @@ export class ERPStore {
 
   public static async getCloudSnapshots(): Promise<CloudSnapshotSummary[]> {
     const config = this.getCloudSyncConfig();
-    return CloudSyncService.listSnapshots(config);
+    return await CloudSyncService.listSnapshots(config);
   }
 
   public static async restoreFromCloudSnapshot(
@@ -3653,6 +4147,7 @@ export class ERPStore {
     }
 
     saveDatabase(db);
+    trackDeletedId(id);
     FirestoreSync.deleteEntity('users', id);
     return true;
   }
@@ -3945,6 +4440,7 @@ export class ERPStore {
     db.userAccessLogs.unshift(log);
 
     saveDatabase(db);
+    trackDeletedId(target.id);
     FirestoreSync.deleteEntity('roles', target.id);
     return true;
   }
@@ -4165,6 +4661,16 @@ export class ERPStore {
   static createInstallmentSale(saleData: Omit<InstallmentSale, 'id' | 'createdAt'>): InstallmentSale {
     const sale = InstallmentStore.createInstallmentSale(this.db, saleData);
     saveDatabase(this.db);
+
+    let customer: Customer | undefined;
+    if (sale.customerId) {
+      customer = this.db.customers.find(c => c.id === sale.customerId || c.customerId === sale.customerId);
+    }
+
+    FirestoreSync.syncInstallmentPaymentAtomic({
+      installment: sale,
+      customer: customer || undefined
+    });
     return sale;
   }
 
@@ -4174,7 +4680,25 @@ export class ERPStore {
     payment: Parameters<typeof InstallmentStore.recordInstallmentPayment>[3]
   ) {
     const res = InstallmentStore.recordInstallmentPayment(this.db, installmentSaleId, installmentNo, payment);
-    if (res.success) saveDatabase(this.db);
+    if (res.success) {
+      saveDatabase(this.db);
+      const sale = this.db.installmentSales.find(s => s.id === installmentSaleId);
+      if (sale) {
+        let customer: Customer | undefined;
+        let account: Account | undefined;
+        if (sale.customerId) {
+          customer = this.db.customers.find(c => c.id === sale.customerId || c.customerId === sale.customerId);
+        }
+        const accName = payment.paymentMethod || 'Cash';
+        account = this.db.accounts.find(a => a.name.toLowerCase().includes(accName.toLowerCase())) || this.db.accounts[0];
+
+        FirestoreSync.syncInstallmentPaymentAtomic({
+          installment: sale,
+          customer: customer || undefined,
+          updatedAccount: account || undefined
+        });
+      }
+    }
     return res;
   }
 
@@ -4198,18 +4722,25 @@ export class ERPStore {
   static createServiceTicket(ticketData: Omit<ServiceJobTicket, 'id' | 'createdAt'>): ServiceJobTicket {
     const ticket = ServiceStore.createServiceTicket(this.db, ticketData);
     saveDatabase(this.db);
+    FirestoreSync.syncEntity('serviceTickets', ticket.id, ticket);
     return ticket;
   }
 
   static updateServiceStage(ticketId: string, stage: ServiceStage, notes?: string, technician?: string) {
     const ticket = ServiceStore.updateServiceStage(this.db, ticketId, stage, notes, technician);
-    if (ticket) saveDatabase(this.db);
+    if (ticket) {
+      saveDatabase(this.db);
+      FirestoreSync.syncEntity('serviceTickets', ticket.id, ticket);
+    }
     return ticket;
   }
 
   static updateServiceCostAndPayment(ticketId: string, updates: Parameters<typeof ServiceStore.updateServiceCostAndPayment>[2]) {
     const ticket = ServiceStore.updateServiceCostAndPayment(this.db, ticketId, updates);
-    if (ticket) saveDatabase(this.db);
+    if (ticket) {
+      saveDatabase(this.db);
+      FirestoreSync.syncEntity('serviceTickets', ticket.id, ticket);
+    }
     return ticket;
   }
 
@@ -4225,12 +4756,16 @@ export class ERPStore {
   static addWarehouse(wh: Omit<Warehouse, 'id'>): Warehouse {
     const warehouse = WarehouseStore.addWarehouse(this.db, wh);
     saveDatabase(this.db);
+    FirestoreSync.syncEntity('warehouses', warehouse.id, warehouse);
     return warehouse;
   }
 
   static updateWarehouse(id: string, updates: Partial<Warehouse>): Warehouse | null {
     const warehouse = WarehouseStore.updateWarehouse(this.db, id, updates);
-    if (warehouse) saveDatabase(this.db);
+    if (warehouse) {
+      saveDatabase(this.db);
+      FirestoreSync.syncEntity('warehouses', warehouse.id, warehouse);
+    }
     return warehouse;
   }
 
@@ -4241,12 +4776,16 @@ export class ERPStore {
   static createStockTransfer(transfer: Omit<StockTransfer, 'id' | 'createdAt'>): StockTransfer {
     const tr = WarehouseStore.createStockTransfer(this.db, transfer);
     saveDatabase(this.db);
+    FirestoreSync.syncEntity('stockTransfers', tr.id, tr);
     return tr;
   }
 
   static updateTransferStatus(transferId: string, status: StockTransferStatus, receivedBy?: string) {
     const tr = WarehouseStore.updateTransferStatus(this.db, transferId, status, receivedBy);
-    if (tr) saveDatabase(this.db);
+    if (tr) {
+      saveDatabase(this.db);
+      FirestoreSync.syncEntity('stockTransfers', tr.id, tr);
+    }
     return tr;
   }
 
@@ -4304,133 +4843,133 @@ export class ERPStore {
   }
 
   static syncRemoteProducts(products: Product[]) {
-    this.db.products = products;
+    this.db.products = mergeCollectionLists(this.db.products, products, 'products');
     saveDatabase(this.db);
     window.dispatchEvent(new Event('erp_database_updated'));
   }
 
   static syncRemoteInvoices(invoices: SaleInvoice[]) {
-    this.db.saleInvoices = invoices;
+    this.db.saleInvoices = mergeCollectionLists(this.db.saleInvoices, invoices, 'invoices');
     saveDatabase(this.db);
     window.dispatchEvent(new Event('erp_database_updated'));
   }
 
   static syncRemoteCustomers(customers: Customer[]) {
-    this.db.customers = customers;
+    this.db.customers = mergeCollectionLists(this.db.customers, customers, 'customers');
     saveDatabase(this.db);
     window.dispatchEvent(new Event('erp_database_updated'));
   }
 
   static syncRemoteInstallments(installments: InstallmentSale[]) {
-    this.db.installmentSales = installments;
+    this.db.installmentSales = mergeCollectionLists(this.db.installmentSales, installments, 'installments');
     saveDatabase(this.db);
     window.dispatchEvent(new Event('erp_database_updated'));
   }
 
   static syncRemoteServiceTickets(tickets: ServiceJobTicket[]) {
-    this.db.serviceTickets = tickets;
+    this.db.serviceTickets = mergeCollectionLists(this.db.serviceTickets, tickets, 'serviceTickets');
     saveDatabase(this.db);
     window.dispatchEvent(new Event('erp_database_updated'));
   }
 
   static syncRemoteExpenses(expenses: Expense[]) {
-    this.db.expenses = expenses;
+    this.db.expenses = mergeCollectionLists(this.db.expenses, expenses, 'expenses');
     saveDatabase(this.db);
     window.dispatchEvent(new Event('erp_database_updated'));
   }
 
   static syncRemoteSuppliers(suppliers: Supplier[]) {
-    this.db.suppliers = suppliers;
+    this.db.suppliers = mergeCollectionLists(this.db.suppliers, suppliers, 'suppliers');
     saveDatabase(this.db);
     window.dispatchEvent(new Event('erp_database_updated'));
   }
 
   static syncRemoteAccounts(accounts: Account[]) {
-    this.db.accounts = accounts;
+    this.db.accounts = mergeCollectionLists(this.db.accounts, accounts, 'accounts');
     saveDatabase(this.db);
     window.dispatchEvent(new Event('erp_database_updated'));
   }
 
   static syncRemoteCategories(categories: Category[]) {
-    this.db.categories = categories;
+    this.db.categories = mergeCollectionLists(this.db.categories, categories, 'categories');
     saveDatabase(this.db);
     window.dispatchEvent(new Event('erp_database_updated'));
   }
 
   static syncRemoteBrands(brands: any[]) {
-    this.db.brands = brands;
+    this.db.brands = mergeCollectionLists(this.db.brands, brands, 'brands');
     saveDatabase(this.db);
     window.dispatchEvent(new Event('erp_database_updated'));
   }
 
   static syncRemoteImeiRecords(imeis: ImeiRecord[]) {
-    this.db.imeiRecords = imeis;
+    this.db.imeiRecords = mergeCollectionLists(this.db.imeiRecords, imeis, 'imeiRecords');
     saveDatabase(this.db);
     window.dispatchEvent(new Event('erp_database_updated'));
   }
 
   static syncRemotePurchaseInvoices(invoices: any[]) {
-    this.db.purchaseInvoices = invoices;
+    this.db.purchaseInvoices = mergeCollectionLists(this.db.purchaseInvoices, invoices, 'purchaseInvoices');
     saveDatabase(this.db);
     window.dispatchEvent(new Event('erp_database_updated'));
   }
 
   static syncRemoteCustomerPayments(payments: CustomerPaymentRecord[]) {
-    this.db.customerPayments = payments;
+    this.db.customerPayments = mergeCollectionLists(this.db.customerPayments, payments, 'customerPayments');
     saveDatabase(this.db);
     window.dispatchEvent(new Event('erp_database_updated'));
   }
 
   static syncRemoteSupplierPayments(payments: SupplierPaymentRecord[]) {
-    this.db.supplierPayments = payments;
+    this.db.supplierPayments = mergeCollectionLists(this.db.supplierPayments, payments, 'supplierPayments');
     saveDatabase(this.db);
     window.dispatchEvent(new Event('erp_database_updated'));
   }
 
   static syncRemoteWarehouses(warehouses: any[]) {
-    this.db.warehouses = warehouses;
+    this.db.warehouses = mergeCollectionLists(this.db.warehouses, warehouses, 'warehouses');
     saveDatabase(this.db);
     window.dispatchEvent(new Event('erp_database_updated'));
   }
 
   static syncRemoteStockTransfers(transfers: any[]) {
-    this.db.stockTransfers = transfers;
+    this.db.stockTransfers = mergeCollectionLists(this.db.stockTransfers, transfers, 'stockTransfers');
     saveDatabase(this.db);
     window.dispatchEvent(new Event('erp_database_updated'));
   }
 
   static syncRemoteTransactions(transactions: Transaction[]) {
-    this.db.transactions = transactions;
+    this.db.transactions = mergeCollectionLists(this.db.transactions, transactions, 'transactions');
     saveDatabase(this.db);
     window.dispatchEvent(new Event('erp_database_updated'));
   }
 
   static syncRemoteUsers(users: User[]) {
-    this.db.users = users;
+    this.db.users = mergeCollectionLists(this.db.users, users, 'users');
     saveDatabase(this.db);
     window.dispatchEvent(new Event('erp_database_updated'));
   }
 
   static syncRemoteRoles(roles: RoleDefinition[]) {
-    this.db.roles = roles;
+    this.db.roles = mergeCollectionLists(this.db.roles, roles, 'roles');
     saveDatabase(this.db);
     window.dispatchEvent(new Event('erp_database_updated'));
   }
 
   static syncRemoteUserAccessLogs(logs: UserAccessLog[]) {
-    this.db.userAccessLogs = logs;
+    this.db.userAccessLogs = mergeCollectionLists(this.db.userAccessLogs, logs, 'userAccessLogs');
     saveDatabase(this.db);
     window.dispatchEvent(new Event('erp_database_updated'));
   }
 
   static syncRemoteAccessRequests(reqs: AccessRequest[]) {
-    this.db.accessRequests = reqs;
+    this.db.accessRequests = mergeCollectionLists(this.db.accessRequests, reqs, 'accessRequests');
     saveDatabase(this.db);
     window.dispatchEvent(new Event('erp_database_updated'));
   }
 
   static syncRemoteSettings(settings: CompanySettings) {
-    this.db.settings = settings;
+    this.db.settings = { ...this.db.settings, ...settings };
     saveDatabase(this.db);
     window.dispatchEvent(new Event('erp_database_updated'));
   }

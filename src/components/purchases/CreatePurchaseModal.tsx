@@ -48,7 +48,7 @@ export const CreatePurchaseModal: React.FC<CreatePurchaseModalProps> = ({
 
   if (!isOpen) return null;
 
-  const handleAddItem = () => {
+  const handleAddItem = async () => {
     const defaultProd = products[0];
     setItems(prev => [
       ...prev,
@@ -65,11 +65,11 @@ export const CreatePurchaseModal: React.FC<CreatePurchaseModalProps> = ({
     ]);
   };
 
-  const handleRemoveItem = (index: number) => {
+  const handleRemoveItem = async (index: number) => {
     setItems(prev => prev.filter((_, idx) => idx !== index));
   };
 
-  const handleProductChange = (index: number, productId: string) => {
+  const handleProductChange = async (index: number, productId: string) => {
     const prod = products.find(p => p.id === productId);
     setItems(prev => {
       const updated = [...prev];
@@ -87,7 +87,7 @@ export const CreatePurchaseModal: React.FC<CreatePurchaseModalProps> = ({
     });
   };
 
-  const handleQuantityChange = (index: number, quantity: number) => {
+  const handleQuantityChange = async (index: number, quantity: number) => {
     const prod = products.find(p => p.id === items[index].productId);
     setItems(prev => {
       const updated = [...prev];
@@ -128,7 +128,7 @@ export const CreatePurchaseModal: React.FC<CreatePurchaseModalProps> = ({
   );
   const grandTotal = Math.max(0, itemsSubtotal - discount + tax);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!supplierId) {
       alert('Please select a supplier vendor.');

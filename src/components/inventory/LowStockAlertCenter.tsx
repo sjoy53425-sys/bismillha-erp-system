@@ -146,7 +146,7 @@ export const LowStockAlertCenter: React.FC<LowStockAlertCenterProps> = ({
   }, [products, activeTab, categoryFilter, search, sortBy]);
 
   // Handler: Scan & Trigger All Alerts
-  const handleTriggerAlerts = () => {
+  const handleTriggerAlerts = async () => {
     const count = ERPStore.checkAndTriggerAllLowStockAlerts();
     setAlertSuccessMsg(
       isBN
@@ -157,7 +157,7 @@ export const LowStockAlertCenter: React.FC<LowStockAlertCenterProps> = ({
   };
 
   // Handler: Quick Restock
-  const handleSaveRestock = (e: React.FormEvent) => {
+  const handleSaveRestock = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!restockProduct || restockQty <= 0) return;
 
@@ -173,7 +173,7 @@ export const LowStockAlertCenter: React.FC<LowStockAlertCenterProps> = ({
   };
 
   // Handler: Edit Threshold
-  const handleSaveThreshold = (e: React.FormEvent) => {
+  const handleSaveThreshold = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!thresholdProduct || newThreshold < 0) return;
 
@@ -189,7 +189,7 @@ export const LowStockAlertCenter: React.FC<LowStockAlertCenterProps> = ({
   };
 
   // Handler: Print Replenishment Sheet
-  const handlePrintReorderSheet = () => {
+  const handlePrintReorderSheet = async () => {
     const listToPrint = filteredProducts.length > 0 ? filteredProducts : allAlertItems;
     if (listToPrint.length === 0) return;
 

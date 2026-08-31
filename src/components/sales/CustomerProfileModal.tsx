@@ -69,7 +69,7 @@ export const CustomerProfileModal: React.FC<CustomerProfileModalProps> = ({
     ? Math.min(100, Math.round(((customer.totalDue || 0) / customer.creditLimit) * 100))
     : 0;
 
-  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
@@ -89,7 +89,7 @@ export const CustomerProfileModal: React.FC<CustomerProfileModalProps> = ({
     reader.readAsDataURL(file);
   };
 
-  const handleSaveDocument = (e: React.FormEvent) => {
+  const handleSaveDocument = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newDocTitle.trim()) {
       alert('Please enter a document title.');
@@ -112,13 +112,13 @@ export const CustomerProfileModal: React.FC<CustomerProfileModalProps> = ({
     setShowAddDocModal(false);
   };
 
-  const handleDeleteDocument = (docId: string) => {
+  const handleDeleteDocument = async (docId: string) => {
     if (confirm('Are you sure you want to remove this document attachment?')) {
       ERPStore.deleteCustomerDocument(customer.id, docId);
     }
   };
 
-  const handlePrint = () => {
+  const handlePrint = async () => {
     printCustomerProfile(customer, settings, customerInvoices);
   };
 

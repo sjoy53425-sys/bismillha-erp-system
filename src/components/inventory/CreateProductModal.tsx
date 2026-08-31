@@ -31,7 +31,7 @@ export const CreateProductModal: React.FC<CreateProductModalProps> = ({
 
   if (!isOpen) return null;
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim()) {
       alert('Product name is required.');
@@ -60,7 +60,7 @@ export const CreateProductModal: React.FC<CreateProductModalProps> = ({
     onClose();
   };
 
-  const handleScannedCode = (code: string) => {
+  const handleScannedCode = async (code: string) => {
     setBarcode(code);
     if (!sku) {
       setSku(code);

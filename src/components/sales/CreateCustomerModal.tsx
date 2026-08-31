@@ -39,6 +39,8 @@ interface CreateCustomerModalProps {
   customerToEdit?: Customer | null;
 }
 
+import { compressImageFile } from '../../utils/imageCompressor';
+
 export const CreateCustomerModal: React.FC<CreateCustomerModalProps> = ({
   isOpen,
   onClose,
@@ -254,7 +256,7 @@ export const CreateCustomerModal: React.FC<CreateCustomerModalProps> = ({
 
   if (!isOpen) return null;
 
-  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
@@ -274,18 +276,17 @@ export const CreateCustomerModal: React.FC<CreateCustomerModalProps> = ({
     reader.readAsDataURL(file);
   };
 
-  const handleAvatarUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleAvatarUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
-    const reader = new FileReader();
-    reader.onload = () => {
-      setAvatarUrl(reader.result as string);
-    };
-    reader.readAsDataURL(file);
+    const compressed = await compressImageFile(file, 250, 250, 0.8);
+    if (compressed) {
+      setAvatarUrl(compressed);
+    }
   };
 
-  const handleAddDocumentToList = () => {
+  const handleAddDocumentToList = async () => {
     if (!docTitle.trim()) {
       alert('Please provide a document title (e.g. NID Front Scan).');
       return;
@@ -310,22 +311,22 @@ export const CreateCustomerModal: React.FC<CreateCustomerModalProps> = ({
     setDocFile(null);
   };
 
-  const handleRemoveDoc = (id: string) => {
+  const handleRemoveDoc = async (id: string) => {
     setDocuments(prev => prev.filter(d => d.id !== id));
   };
 
-  const handleAddTag = () => {
+  const handleAddTag = async () => {
     if (newTagInput.trim() && !tags.includes(newTagInput.trim())) {
       setTags([...tags, newTagInput.trim()]);
       setNewTagInput('');
     }
   };
 
-  const handleRemoveTag = (tagToRemove: string) => {
+  const handleRemoveTag = async (tagToRemove: string) => {
     setTags(tags.filter(t => t !== tagToRemove));
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim() || !phone.trim()) {
       alert('Customer Full Name and Primary Phone Number are mandatory.');
@@ -384,25 +385,9 @@ export const CreateCustomerModal: React.FC<CreateCustomerModalProps> = ({
 
     let savedRecord: Customer | undefined;
     if (customerToEdit) {
-      savedRecord = ERPStore.updateCustomer(customerToEdit.id, customerPayload);
-      if (savedRecord) {
-        FirestoreSync.syncEntity('customers', savedRecord.id, savedRecord);
-        try {
-          setDoc(doc(db, 'customers', savedRecord.id), { ...savedRecord, updatedAt: new Date().toISOString() }, { merge: true }).catch(err => console.warn('Firestore direct write warn:', err));
-        } catch (fErr) {
-          console.warn('Firestore customer update warning:', fErr);
-        }
-      }
+      savedRecord = await ERPStore.updateCustomer(customerToEdit.id, customerPayload);
     } else {
-      savedRecord = ERPStore.addCustomer(customerPayload);
-      if (savedRecord) {
-        FirestoreSync.syncEntity('customers', savedRecord.id, savedRecord);
-        try {
-          setDoc(doc(db, 'customers', savedRecord.id), { ...savedRecord, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() }, { merge: true }).catch(err => console.warn('Firestore direct write warn:', err));
-        } catch (fErr) {
-          console.warn('Firestore customer create warning:', fErr);
-        }
-      }
+      savedRecord = await ERPStore.addCustomer(customerPayload);
     }
 
     onCustomerCreated();

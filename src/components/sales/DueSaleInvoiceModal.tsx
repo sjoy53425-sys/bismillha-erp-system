@@ -165,7 +165,7 @@ export const DueSaleInvoiceModal: React.FC<DueSaleInvoiceModalProps> = ({
     }
   }, [isOpen]);
 
-  const handleCustomerChange = (custId: string) => {
+  const handleCustomerChange = async (custId: string) => {
     setSelectedCustomerId(custId);
     const cust = customers.find(c => c.id === custId || c.customerId === custId);
     if (cust) {
@@ -204,13 +204,13 @@ export const DueSaleInvoiceModal: React.FC<DueSaleInvoiceModalProps> = ({
     setShowProductDropdown(false);
   };
 
-  const updateItem = (index: number, updates: Partial<InvoiceItemState>) => {
+  const updateItem = async (index: number, updates: Partial<InvoiceItemState>) => {
     const updated = [...items];
     updated[index] = { ...updated[index], ...updates };
     setItems(updated);
   };
 
-  const removeItem = (index: number) => {
+  const removeItem = async (index: number) => {
     const updated = items.filter((_, i) => i !== index);
     setItems(updated);
   };
@@ -262,7 +262,7 @@ export const DueSaleInvoiceModal: React.FC<DueSaleInvoiceModalProps> = ({
   }
 
   // Handle Save
-  const handleSaveInvoice = (andPrint = false) => {
+  const handleSaveInvoice = async (andPrint = false) => {
     if (items.length === 0) {
       toast.error(isBN ? 'ত্রুটি' : 'Error', isBN ? 'অনুগ্রহ করে পণ্য যোগ করুন' : 'Please add items to invoice');
       return;
@@ -313,7 +313,7 @@ export const DueSaleInvoiceModal: React.FC<DueSaleInvoiceModalProps> = ({
         notes: notes.trim()
       };
 
-      const createdInvoice = ERPStore.createInvoice(invoiceData);
+      const createdInvoice = await ERPStore.createInvoice(invoiceData);
 
       // 2. Create Active Installment Contract Agreement
       const maturityDateObj = new Date(date);

@@ -47,7 +47,7 @@ export const StockAdjustModal: React.FC<StockAdjustModalProps> = ({
 
   const finalReason = reason === 'Other (Specify)' ? (customReason.trim() || 'Manual stock override') : reason;
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     ERPStore.updateProductStock(product.id, calculatedNewStock, finalReason);
     onStockAdjusted();

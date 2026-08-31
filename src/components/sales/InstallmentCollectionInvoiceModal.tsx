@@ -111,7 +111,7 @@ export const InstallmentCollectionInvoiceModal: React.FC<InstallmentCollectionIn
 
   const netCollection = Math.max(0, (collectionAmount || 0) + (lateFee || 0) - (discountWaiver || 0));
 
-  const handleSaveCollection = (andPrint = false) => {
+  const handleSaveCollection = async (andPrint = false) => {
     if (!selectedSale) {
       toast.error(isBN ? 'ত্রুটি' : 'Error', isBN ? 'অনুগ্রহ করে কিস্তি চুক্তি নির্বাচন করুন' : 'Please select an installment agreement');
       return;
@@ -136,7 +136,7 @@ export const InstallmentCollectionInvoiceModal: React.FC<InstallmentCollectionIn
       );
 
       // 2. Also record in Customer Payments / General Ledger
-      const recPayment = ERPStore.recordCustomerPayment({
+      const recPayment = await ERPStore.recordCustomerPayment({
         customerId: selectedSale.customerId,
         invoiceId: selectedSale.invoiceId,
         paymentType: 'Installment',

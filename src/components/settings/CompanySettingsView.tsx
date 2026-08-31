@@ -21,6 +21,8 @@ import { useSessionSecurity } from '../../context/SessionSecurityContext';
 import { useLanguage } from '../../context/LanguageContext';
 import { UserManagementView } from './UserManagementView';
 
+import { compressImageFile } from '../../utils/imageCompressor';
+
 export const CompanySettingsView: React.FC = () => {
   const [settings, setSettings] = useState(ERPStore.getSettings());
 
@@ -69,16 +71,13 @@ export const CompanySettingsView: React.FC = () => {
   const userRole = currentSettings.userRole || 'Super Admin';
   const profilePicture = currentSettings.userProfilePicture || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&q=80&w=120';
 
-  const handleLogoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleLogoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (file) {
-      const reader = new FileReader();
-      reader.onload = (uploadEvent) => {
-        if (uploadEvent.target?.result) {
-          setLogoUrl(uploadEvent.target.result as string);
-        }
-      };
-      reader.readAsDataURL(file);
+      const compressed = await compressImageFile(file, 400, 400, 0.8);
+      if (compressed) {
+        setLogoUrl(compressed);
+      }
     }
   };
 

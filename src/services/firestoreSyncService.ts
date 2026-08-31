@@ -7,7 +7,8 @@ import {
   onSnapshot,
   getDocs,
   getDocFromServer,
-  writeBatch
+  writeBatch,
+  runTransaction
 } from 'firebase/firestore';
 import { db, auth } from '../db/firebase';
 import { ERPStore } from '../db/dataStore';
@@ -32,6 +33,7 @@ import {
   SupplierPaymentRecord,
   Warehouse,
   StockTransfer,
+  SalesReturn,
   SmsLog,
   UserAccessLog,
   AccessRequest
@@ -94,7 +96,18 @@ export interface FirestoreSyncStatus {
 }
 
 function cleanUndefined(obj: any): any {
-  if (obj === null || typeof obj !== 'object') {
+  if (obj === null || obj === undefined) {
+    return obj;
+  }
+  if (typeof obj === 'string') {
+    // Prevent uncompressed massive base64 image data from exceeding Firestore's 1MB limit per document
+    if (obj.startsWith('data:image/') && obj.length > 200000) {
+      console.warn('[Firestore] Sanitizing oversized base64 string to keep document size under 1MB limit');
+      return '';
+    }
+    return obj;
+  }
+  if (typeof obj !== 'object') {
     return obj;
   }
   if (Array.isArray(obj)) {
@@ -833,7 +846,7 @@ class FirestoreSyncManager {
   }
 
   /**
-   * Performs an atomic multi-document transaction for a sales invoice
+   * Performs an atomic multi-document transaction for a sales invoice & related entities
    */
   public async syncSaleInvoiceAtomic(params: {
     invoice: SaleInvoice;
@@ -843,53 +856,98 @@ class FirestoreSyncManager {
     updatedAccount?: Account;
     customerPayment?: CustomerPaymentRecord;
     transaction?: Transaction;
+    installmentSale?: InstallmentSale;
   }): Promise<void> {
     if (this.isApplyingRemoteUpdate) return;
     try {
-      const batch = writeBatch(db);
+      await runTransaction(db, async (tx) => {
+        // 1. Invoice document
+        tx.set(doc(db, 'invoices', params.invoice.id), cleanUndefined(params.invoice));
 
-      // 1. Invoice document
-      batch.set(doc(db, 'invoices', params.invoice.id), cleanUndefined(params.invoice));
-
-      // 2. Customer record
-      if (params.customer) {
-        batch.set(doc(db, 'customers', params.customer.id), cleanUndefined(params.customer), { merge: true });
-      }
-
-      // 3. Updated product stocks
-      if (params.updatedProducts) {
-        for (const p of params.updatedProducts) {
-          batch.set(doc(db, 'products', p.id), cleanUndefined(p), { merge: true });
+        // 2. Customer record
+        if (params.customer) {
+          tx.set(doc(db, 'customers', params.customer.id), cleanUndefined(params.customer), { merge: true });
         }
-      }
 
-      // 4. Updated IMEIs (status changed to SOLD)
-      if (params.updatedImeis) {
-        for (const imei of params.updatedImeis) {
-          batch.set(doc(db, 'imeiRecords', imei.id), cleanUndefined(imei), { merge: true });
+        // 3. Updated product stocks
+        if (params.updatedProducts) {
+          for (const p of params.updatedProducts) {
+            tx.set(doc(db, 'products', p.id), cleanUndefined(p), { merge: true });
+          }
         }
-      }
 
-      // 5. Receiving Cash/Bank Account
-      if (params.updatedAccount) {
-        batch.set(doc(db, 'accounts', params.updatedAccount.id), cleanUndefined(params.updatedAccount), { merge: true });
-      }
+        // 4. Updated IMEIs (status changed to SOLD)
+        if (params.updatedImeis) {
+          for (const imei of params.updatedImeis) {
+            tx.set(doc(db, 'imeiRecords', imei.id), cleanUndefined(imei), { merge: true });
+          }
+        }
 
-      // 6. Payment Record
-      if (params.customerPayment) {
-        batch.set(doc(db, 'customerPayments', params.customerPayment.id), cleanUndefined(params.customerPayment));
-      }
+        // 5. Receiving Cash/Bank Account
+        if (params.updatedAccount) {
+          tx.set(doc(db, 'accounts', params.updatedAccount.id), cleanUndefined(params.updatedAccount), { merge: true });
+        }
 
-      // 7. Journal Transaction
-      if (params.transaction) {
-        batch.set(doc(db, 'transactions', params.transaction.id), cleanUndefined(params.transaction));
-      }
+        // 6. Payment Record
+        if (params.customerPayment) {
+          tx.set(doc(db, 'customerPayments', params.customerPayment.id), cleanUndefined(params.customerPayment));
+        }
 
-      await batch.commit();
+        // 7. Journal Transaction
+        if (params.transaction) {
+          tx.set(doc(db, 'transactions', params.transaction.id), cleanUndefined(params.transaction));
+        }
+
+        // 8. Installment Sale Contract if linked
+        if (params.installmentSale) {
+          tx.set(doc(db, 'installments', params.installmentSale.id), cleanUndefined(params.installmentSale));
+        }
+      });
+
       this.status.lastSyncedAt = new Date().toISOString();
       this.notifyStatus();
     } catch (err: any) {
       handleFirestoreError(err, OperationType.WRITE, `invoices/${params.invoice.id}`);
+    }
+  }
+
+  /**
+   * Performs an atomic multi-document transaction to revert & delete a sale invoice
+   */
+  public async syncSaleInvoiceDeleteAtomic(params: {
+    invoiceId: string;
+    updatedProducts?: Product[];
+    updatedImeis?: ImeiRecord[];
+    updatedAccount?: Account;
+    customer?: Customer;
+  }): Promise<void> {
+    if (this.isApplyingRemoteUpdate) return;
+    try {
+      await runTransaction(db, async (tx) => {
+        tx.delete(doc(db, 'invoices', params.invoiceId));
+
+        if (params.updatedProducts) {
+          for (const p of params.updatedProducts) {
+            tx.set(doc(db, 'products', p.id), cleanUndefined(p), { merge: true });
+          }
+        }
+        if (params.updatedImeis) {
+          for (const imei of params.updatedImeis) {
+            tx.set(doc(db, 'imeiRecords', imei.id), cleanUndefined(imei), { merge: true });
+          }
+        }
+        if (params.updatedAccount) {
+          tx.set(doc(db, 'accounts', params.updatedAccount.id), cleanUndefined(params.updatedAccount), { merge: true });
+        }
+        if (params.customer) {
+          tx.set(doc(db, 'customers', params.customer.id), cleanUndefined(params.customer), { merge: true });
+        }
+      });
+
+      this.status.lastSyncedAt = new Date().toISOString();
+      this.notifyStatus();
+    } catch (err: any) {
+      handleFirestoreError(err, OperationType.DELETE, `invoices/${params.invoiceId}`);
     }
   }
 
@@ -905,28 +963,95 @@ class FirestoreSyncManager {
   }): Promise<void> {
     if (this.isApplyingRemoteUpdate) return;
     try {
-      const batch = writeBatch(db);
+      await runTransaction(db, async (tx) => {
+        tx.set(doc(db, 'installments', params.installment.id), cleanUndefined(params.installment), { merge: true });
 
-      batch.set(doc(db, 'installments', params.installment.id), cleanUndefined(params.installment), { merge: true });
+        if (params.customer) {
+          tx.set(doc(db, 'customers', params.customer.id), cleanUndefined(params.customer), { merge: true });
+        }
+        if (params.updatedAccount) {
+          tx.set(doc(db, 'accounts', params.updatedAccount.id), cleanUndefined(params.updatedAccount), { merge: true });
+        }
+        if (params.customerPayment) {
+          tx.set(doc(db, 'customerPayments', params.customerPayment.id), cleanUndefined(params.customerPayment));
+        }
+        if (params.transaction) {
+          tx.set(doc(db, 'transactions', params.transaction.id), cleanUndefined(params.transaction));
+        }
+      });
 
-      if (params.customer) {
-        batch.set(doc(db, 'customers', params.customer.id), cleanUndefined(params.customer), { merge: true });
-      }
-      if (params.updatedAccount) {
-        batch.set(doc(db, 'accounts', params.updatedAccount.id), cleanUndefined(params.updatedAccount), { merge: true });
-      }
-      if (params.customerPayment) {
-        batch.set(doc(db, 'customerPayments', params.customerPayment.id), cleanUndefined(params.customerPayment));
-      }
-      if (params.transaction) {
-        batch.set(doc(db, 'transactions', params.transaction.id), cleanUndefined(params.transaction));
-      }
-
-      await batch.commit();
       this.status.lastSyncedAt = new Date().toISOString();
       this.notifyStatus();
     } catch (err: any) {
       handleFirestoreError(err, OperationType.WRITE, `installments/${params.installment.id}`);
+    }
+  }
+
+  /**
+   * Performs an atomic transaction for customer payments
+   */
+  public async syncCustomerPaymentAtomic(params: {
+    customerPayment: CustomerPaymentRecord;
+    customer?: Customer;
+    updatedInvoice?: SaleInvoice;
+    updatedAccount?: Account;
+    transaction?: Transaction;
+  }): Promise<void> {
+    if (this.isApplyingRemoteUpdate) return;
+    try {
+      await runTransaction(db, async (tx) => {
+        tx.set(doc(db, 'customerPayments', params.customerPayment.id), cleanUndefined(params.customerPayment));
+
+        if (params.customer) {
+          tx.set(doc(db, 'customers', params.customer.id), cleanUndefined(params.customer), { merge: true });
+        }
+        if (params.updatedInvoice) {
+          tx.set(doc(db, 'invoices', params.updatedInvoice.id), cleanUndefined(params.updatedInvoice), { merge: true });
+        }
+        if (params.updatedAccount) {
+          tx.set(doc(db, 'accounts', params.updatedAccount.id), cleanUndefined(params.updatedAccount), { merge: true });
+        }
+        if (params.transaction) {
+          tx.set(doc(db, 'transactions', params.transaction.id), cleanUndefined(params.transaction));
+        }
+      });
+
+      this.status.lastSyncedAt = new Date().toISOString();
+      this.notifyStatus();
+    } catch (err: any) {
+      handleFirestoreError(err, OperationType.WRITE, `customerPayments/${params.customerPayment.id}`);
+    }
+  }
+
+  /**
+   * Performs an atomic transaction to delete customer payment and revert linked entities
+   */
+  public async syncCustomerPaymentDeleteAtomic(params: {
+    paymentId: string;
+    updatedInvoice?: SaleInvoice;
+    customer?: Customer;
+    updatedAccount?: Account;
+  }): Promise<void> {
+    if (this.isApplyingRemoteUpdate) return;
+    try {
+      await runTransaction(db, async (tx) => {
+        tx.delete(doc(db, 'customerPayments', params.paymentId));
+
+        if (params.updatedInvoice) {
+          tx.set(doc(db, 'invoices', params.updatedInvoice.id), cleanUndefined(params.updatedInvoice), { merge: true });
+        }
+        if (params.customer) {
+          tx.set(doc(db, 'customers', params.customer.id), cleanUndefined(params.customer), { merge: true });
+        }
+        if (params.updatedAccount) {
+          tx.set(doc(db, 'accounts', params.updatedAccount.id), cleanUndefined(params.updatedAccount), { merge: true });
+        }
+      });
+
+      this.status.lastSyncedAt = new Date().toISOString();
+      this.notifyStatus();
+    } catch (err: any) {
+      handleFirestoreError(err, OperationType.DELETE, `customerPayments/${params.paymentId}`);
     }
   }
 
@@ -944,38 +1069,220 @@ class FirestoreSyncManager {
   }): Promise<void> {
     if (this.isApplyingRemoteUpdate) return;
     try {
-      const batch = writeBatch(db);
+      await runTransaction(db, async (tx) => {
+        tx.set(doc(db, 'purchaseInvoices', params.purchase.id), cleanUndefined(params.purchase));
 
-      batch.set(doc(db, 'purchaseInvoices', params.purchase.id), cleanUndefined(params.purchase));
-
-      if (params.supplier) {
-        batch.set(doc(db, 'suppliers', params.supplier.id), cleanUndefined(params.supplier), { merge: true });
-      }
-      if (params.updatedProducts) {
-        for (const p of params.updatedProducts) {
-          batch.set(doc(db, 'products', p.id), cleanUndefined(p), { merge: true });
+        if (params.supplier) {
+          tx.set(doc(db, 'suppliers', params.supplier.id), cleanUndefined(params.supplier), { merge: true });
         }
-      }
-      if (params.addedImeis) {
-        for (const imei of params.addedImeis) {
-          batch.set(doc(db, 'imeiRecords', imei.id), cleanUndefined(imei));
+        if (params.updatedProducts) {
+          for (const p of params.updatedProducts) {
+            tx.set(doc(db, 'products', p.id), cleanUndefined(p), { merge: true });
+          }
         }
-      }
-      if (params.updatedAccount) {
-        batch.set(doc(db, 'accounts', params.updatedAccount.id), cleanUndefined(params.updatedAccount), { merge: true });
-      }
-      if (params.supplierPayment) {
-        batch.set(doc(db, 'supplierPayments', params.supplierPayment.id), cleanUndefined(params.supplierPayment));
-      }
-      if (params.transaction) {
-        batch.set(doc(db, 'transactions', params.transaction.id), cleanUndefined(params.transaction));
-      }
+        if (params.addedImeis) {
+          for (const imei of params.addedImeis) {
+            tx.set(doc(db, 'imeiRecords', imei.id), cleanUndefined(imei));
+          }
+        }
+        if (params.updatedAccount) {
+          tx.set(doc(db, 'accounts', params.updatedAccount.id), cleanUndefined(params.updatedAccount), { merge: true });
+        }
+        if (params.supplierPayment) {
+          tx.set(doc(db, 'supplierPayments', params.supplierPayment.id), cleanUndefined(params.supplierPayment));
+        }
+        if (params.transaction) {
+          tx.set(doc(db, 'transactions', params.transaction.id), cleanUndefined(params.transaction));
+        }
+      });
 
-      await batch.commit();
       this.status.lastSyncedAt = new Date().toISOString();
       this.notifyStatus();
     } catch (err: any) {
       handleFirestoreError(err, OperationType.WRITE, `purchaseInvoices/${params.purchase.id}`);
+    }
+  }
+
+  /**
+   * Performs an atomic transaction to delete purchase invoice and revert linked entities
+   */
+  public async syncPurchaseInvoiceDeleteAtomic(params: {
+    purchaseId: string;
+    supplier?: Supplier;
+    updatedProducts?: Product[];
+    deletedImeiIds?: string[];
+    updatedAccount?: Account;
+  }): Promise<void> {
+    if (this.isApplyingRemoteUpdate) return;
+    try {
+      await runTransaction(db, async (tx) => {
+        tx.delete(doc(db, 'purchaseInvoices', params.purchaseId));
+
+        if (params.supplier) {
+          tx.set(doc(db, 'suppliers', params.supplier.id), cleanUndefined(params.supplier), { merge: true });
+        }
+        if (params.updatedProducts) {
+          for (const p of params.updatedProducts) {
+            tx.set(doc(db, 'products', p.id), cleanUndefined(p), { merge: true });
+          }
+        }
+        if (params.deletedImeiIds) {
+          for (const imeiId of params.deletedImeiIds) {
+            tx.delete(doc(db, 'imeiRecords', imeiId));
+          }
+        }
+        if (params.updatedAccount) {
+          tx.set(doc(db, 'accounts', params.updatedAccount.id), cleanUndefined(params.updatedAccount), { merge: true });
+        }
+      });
+
+      this.status.lastSyncedAt = new Date().toISOString();
+      this.notifyStatus();
+    } catch (err: any) {
+      handleFirestoreError(err, OperationType.DELETE, `purchaseInvoices/${params.purchaseId}`);
+    }
+  }
+
+  /**
+   * Performs an atomic transaction for supplier payments
+   */
+  public async syncSupplierPaymentAtomic(params: {
+    supplierPayment: SupplierPaymentRecord;
+    supplier?: Supplier;
+    updatedPurchase?: PurchaseInvoice;
+    updatedAccount?: Account;
+    transaction?: Transaction;
+  }): Promise<void> {
+    if (this.isApplyingRemoteUpdate) return;
+    try {
+      await runTransaction(db, async (tx) => {
+        tx.set(doc(db, 'supplierPayments', params.supplierPayment.id), cleanUndefined(params.supplierPayment));
+
+        if (params.supplier) {
+          tx.set(doc(db, 'suppliers', params.supplier.id), cleanUndefined(params.supplier), { merge: true });
+        }
+        if (params.updatedPurchase) {
+          tx.set(doc(db, 'purchaseInvoices', params.updatedPurchase.id), cleanUndefined(params.updatedPurchase), { merge: true });
+        }
+        if (params.updatedAccount) {
+          tx.set(doc(db, 'accounts', params.updatedAccount.id), cleanUndefined(params.updatedAccount), { merge: true });
+        }
+        if (params.transaction) {
+          tx.set(doc(db, 'transactions', params.transaction.id), cleanUndefined(params.transaction));
+        }
+      });
+
+      this.status.lastSyncedAt = new Date().toISOString();
+      this.notifyStatus();
+    } catch (err: any) {
+      handleFirestoreError(err, OperationType.WRITE, `supplierPayments/${params.supplierPayment.id}`);
+    }
+  }
+
+  /**
+   * Performs an atomic transaction to delete supplier payment and revert linked entities
+   */
+  public async syncSupplierPaymentDeleteAtomic(params: {
+    paymentId: string;
+    updatedPurchase?: PurchaseInvoice;
+    supplier?: Supplier;
+    updatedAccount?: Account;
+  }): Promise<void> {
+    if (this.isApplyingRemoteUpdate) return;
+    try {
+      await runTransaction(db, async (tx) => {
+        tx.delete(doc(db, 'supplierPayments', params.paymentId));
+
+        if (params.updatedPurchase) {
+          tx.set(doc(db, 'purchaseInvoices', params.updatedPurchase.id), cleanUndefined(params.updatedPurchase), { merge: true });
+        }
+        if (params.supplier) {
+          tx.set(doc(db, 'suppliers', params.supplier.id), cleanUndefined(params.supplier), { merge: true });
+        }
+        if (params.updatedAccount) {
+          tx.set(doc(db, 'accounts', params.updatedAccount.id), cleanUndefined(params.updatedAccount), { merge: true });
+        }
+      });
+
+      this.status.lastSyncedAt = new Date().toISOString();
+      this.notifyStatus();
+    } catch (err: any) {
+      handleFirestoreError(err, OperationType.DELETE, `supplierPayments/${params.paymentId}`);
+    }
+  }
+
+  /**
+   * Performs an atomic transaction for expense creation and account deduction
+   */
+  public async syncExpenseAtomic(params: {
+    expense: Expense;
+    updatedAccount?: Account;
+  }): Promise<void> {
+    if (this.isApplyingRemoteUpdate) return;
+    try {
+      await runTransaction(db, async (tx) => {
+        tx.set(doc(db, 'expenses', params.expense.id), cleanUndefined(params.expense));
+
+        if (params.updatedAccount) {
+          tx.set(doc(db, 'accounts', params.updatedAccount.id), cleanUndefined(params.updatedAccount), { merge: true });
+        }
+      });
+
+      this.status.lastSyncedAt = new Date().toISOString();
+      this.notifyStatus();
+    } catch (err: any) {
+      handleFirestoreError(err, OperationType.WRITE, `expenses/${params.expense.id}`);
+    }
+  }
+
+  /**
+   * Performs an atomic transaction for fund transfers between accounts
+   */
+  public async syncTransferFundsAtomic(params: {
+    fromAccount: Account;
+    toAccount: Account;
+    transaction: Transaction;
+  }): Promise<void> {
+    if (this.isApplyingRemoteUpdate) return;
+    try {
+      await runTransaction(db, async (tx) => {
+        tx.set(doc(db, 'accounts', params.fromAccount.id), cleanUndefined(params.fromAccount), { merge: true });
+        tx.set(doc(db, 'accounts', params.toAccount.id), cleanUndefined(params.toAccount), { merge: true });
+        tx.set(doc(db, 'transactions', params.transaction.id), cleanUndefined(params.transaction));
+      });
+
+      this.status.lastSyncedAt = new Date().toISOString();
+      this.notifyStatus();
+    } catch (err: any) {
+      handleFirestoreError(err, OperationType.WRITE, `transactions/${params.transaction.id}`);
+    }
+  }
+
+  /**
+   * Performs an atomic transaction for sales returns
+   */
+  public async syncSalesReturnAtomic(params: {
+    salesReturn: SalesReturn;
+    updatedProduct?: Product;
+    updatedImei?: ImeiRecord;
+  }): Promise<void> {
+    if (this.isApplyingRemoteUpdate) return;
+    try {
+      await runTransaction(db, async (tx) => {
+        tx.set(doc(db, 'salesReturns', params.salesReturn.id), cleanUndefined(params.salesReturn));
+
+        if (params.updatedProduct) {
+          tx.set(doc(db, 'products', params.updatedProduct.id), cleanUndefined(params.updatedProduct), { merge: true });
+        }
+        if (params.updatedImei) {
+          tx.set(doc(db, 'imeiRecords', params.updatedImei.id), cleanUndefined(params.updatedImei), { merge: true });
+        }
+      });
+
+      this.status.lastSyncedAt = new Date().toISOString();
+      this.notifyStatus();
+    } catch (err: any) {
+      handleFirestoreError(err, OperationType.WRITE, `salesReturns/${params.salesReturn.id}`);
     }
   }
 

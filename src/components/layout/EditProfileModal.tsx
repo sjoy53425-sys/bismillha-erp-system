@@ -1,6 +1,7 @@
 import React, { useState, useRef } from 'react';
 import { X, Camera, Upload, Check, User, Mail, Shield, Image as ImageIcon } from 'lucide-react';
 import { ERPStore } from '../../db/dataStore';
+import { compressImageFile } from '../../utils/imageCompressor';
 
 interface EditProfileModalProps {
   isOpen: boolean;
@@ -39,23 +40,20 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({
 
   if (!isOpen) return null;
 
-  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (file) {
-      if (file.size > 5 * 1024 * 1024) {
-        alert('Image file size should be less than 5MB');
+      if (file.size > 10 * 1024 * 1024) {
+        alert('Image file size should be less than 10MB');
         return;
       }
       setIsUploading(true);
-      const reader = new FileReader();
-      reader.onloadend = () => {
-        if (typeof reader.result === 'string') {
-          setProfilePicture(reader.result);
-          setCustomUrl('');
-        }
-        setIsUploading(false);
-      };
-      reader.readAsDataURL(file);
+      const compressed = await compressImageFile(file, 250, 250, 0.8);
+      if (compressed) {
+        setProfilePicture(compressed);
+        setCustomUrl('');
+      }
+      setIsUploading(false);
     }
   };
 

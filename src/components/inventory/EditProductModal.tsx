@@ -51,7 +51,7 @@ export const EditProductModal: React.FC<EditProductModalProps> = ({
 
   if (!isOpen || !product) return null;
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim()) {
       alert('Product title is required.');

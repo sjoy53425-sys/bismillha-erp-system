@@ -64,7 +64,7 @@ export const CreateInstallmentModal: React.FC<CreateInstallmentModalProps> = ({
     }
   }, [isOpen]);
 
-  const handleSelectCustomer = (id: string, list = customers) => {
+  const handleSelectCustomer = async (id: string, list = customers) => {
     setSelectedCustomerId(id);
     const c = list.find(item => item.id === id);
     if (c) {
@@ -80,7 +80,7 @@ export const CreateInstallmentModal: React.FC<CreateInstallmentModalProps> = ({
     }
   };
 
-  const handleSelectProduct = (id: string, list = products) => {
+  const handleSelectProduct = async (id: string, list = products) => {
     setSelectedProductId(id);
     const p = list.find(item => item.id === id);
     if (p) {
@@ -106,7 +106,7 @@ export const CreateInstallmentModal: React.FC<CreateInstallmentModalProps> = ({
     }
   }, [totalProductPrice, downPayment, interestRatePercent, installmentCount, frequency, startDate]);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!calculatedPlan) return;
 
